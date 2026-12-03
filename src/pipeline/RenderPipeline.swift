@@ -46,7 +46,7 @@ struct LevelMeterSnapshot {
 /// [Output HAL] → [Speakers]
 /// ```
 @MainActor
-final class RenderPipeline {
+final class RenderPipeline: MeterProviding {
     // MARK: - Properties
 
     /// HAL manager for input (capture from BlackHole or other input device).
@@ -663,9 +663,18 @@ final class RenderPipeline {
     }
 
     /// Updates whether meters are enabled on the audio thread.
-    /// When disabled, meter calculations are skipped entirely for performance.
+    /// When disabled, visual meter calculations are skipped for performance.
     func setMetersEnabled(_ enabled: Bool) {
         callbackContext?.setMetersEnabled(enabled)
+    }
+
+    func setProcessingProofMeterDemand(_ enabled: Bool) {
+        callbackContext?.setProcessingProofMeterDemand(enabled)
+    }
+
+    /// Fresh output energy for hearing dose; nil when no frames arrived since the last read.
+    func consumeDoseRMSDB() -> Float? {
+        callbackContext?.consumeDoseRMSDB()
     }
 
     /// Meters measure while on, even with the window hidden (tap deafness proof).
@@ -934,6 +943,13 @@ final class RenderPipeline {
             .fromOpaque(inRefCon)
             .takeUnretainedValue()
 
+        return renderOutput(context: context, output: ioData, frameCount: frameCount)
+    }
+
+    /// The actual HAL output callback body, also exercised without starting a device.
+    nonisolated static func renderOutput(context: RenderCallbackContext,
+                                         output ioData: UnsafeMutablePointer<AudioBufferList>,
+                                         frameCount: UInt32) -> OSStatus {
         // If pipeline is stopping, output silence and return early.
         // This prevents use-after-free if the HAL calls the callback
         // between AudioOutputUnitStop and callbackContext deallocation.
@@ -945,6 +961,7 @@ final class RenderPipeline {
         // Do not call mach_thread_self / os_log inside the real-time render callback
         hasCheckedThreadPriority = true
 
+        let mode = context.processingMode
         let safeFrames = min(frameCount, context.maxFrameCount)
         if safeFrames == 0 {
             RenderCallbackContext.zeroFill(ioData, frameCount: frameCount)
@@ -966,13 +983,20 @@ final class RenderPipeline {
 
         // 2. Process EQ on the output buffers in-place
         // Processing mode: 0 = full bypass, 1 = normal (EQ + gains), 2 = gains only (compare flat)
-        if context.processingMode == 1 {
+        if mode == 1 {
             context.measureLoudnessIn(frameCount: safeFrames)
             context.processEQ(frameCount: safeFrames)
-        } else if context.processingMode == 2 {
+        } else if mode == 2 {
             context.applyBypassMatchGain(frameCount: safeFrames)
         }
-        context.measureLoudnessOut(frameCount: safeFrames)
+        // Apply output gain after EQ processing (skip in full bypass mode).
+        // Normal processing has already applied it before the limiter.
+        if mode != 0 {
+            if mode != 1 {
+                context.applyProcessingOutputGainWithSoftStart(frameCount: safeFrames)
+            }
+        }
+        context.measureLoudnessOut(frameCount: safeFrames, normalProcessing: mode == 1)
 
         // 3. Copy processed audio to output buffer list
         let outputBuffers = context.outputBufferPointers
@@ -993,11 +1017,6 @@ final class RenderPipeline {
                     }
                 }
             }
-        }
-
-        // 4. Apply output gain after EQ processing (skip in full bypass mode)
-        if context.processingMode != 0 {
-            context.applyOutputGainWithSoftStart(to: ioData, frameCount: safeFrames)
         }
 
         // 5. Update output meters with rendered audio

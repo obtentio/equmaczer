@@ -4,6 +4,19 @@ import Combine
 import Foundation
 import os.log
 
+/// Analysis consumers depend on the pipeline's metering boundary, not device lifecycle.
+@MainActor
+protocol MeterProviding: AnyObject {
+    var loudnessRestageCount: UInt64 { get }
+    func setMetersEnabled(_ enabled: Bool)
+    func setProcessingProofMeterDemand(_ enabled: Bool)
+    func currentMeters() -> LevelMeterSnapshot
+    func spectrumBands() -> [Float]
+    func limiterGainReductionDB() -> [Float]
+    func drainLoudnessBlocks() -> (display: [Double], pre: [Double], post: [Double])
+    func setBypassMatchGain(linear: Float)
+}
+
 /// Manages meter state and updates observers directly.
 /// Uses Timer for meter updates at 30 FPS.
 /// Updates are pushed directly to observers, bypassing SwiftUI's observation system.
@@ -81,7 +94,7 @@ final class MeterStore: ObservableObject {
     
     // MARK: - Dependencies
     
-    private weak var renderPipeline: RenderPipeline?
+    private weak var renderPipeline: (any MeterProviding)?
     private weak var equaliserWindow: NSWindow?
     private weak var popoverWindow: NSWindow?
     
@@ -156,8 +169,10 @@ final class MeterStore: ObservableObject {
     
     // MARK: - Lifecycle
     
-    func setRenderPipeline(_ pipeline: RenderPipeline?) {
+    func setRenderPipeline(_ pipeline: (any MeterProviding)?) {
+        self.renderPipeline?.setProcessingProofMeterDemand(false)
         self.renderPipeline = pipeline
+        pipeline?.setProcessingProofMeterDemand(processingProofDemand)
         // Propagate initial meters enabled state to the pipeline
         pipeline?.setMetersEnabled(metersEnabled && displayVisible)
 
@@ -227,6 +242,13 @@ final class MeterStore: ObservableObject {
     @Published private(set) var proofInputRMSDB: Float = -90
     @Published private(set) var proofOutputRMSDB: Float = -90
     @Published private(set) var proofEffectLU: Double?
+
+    private var processingProofDemand = false
+
+    func setProcessingProofDemand(_ enabled: Bool) {
+        processingProofDemand = enabled
+        renderPipeline?.setProcessingProofMeterDemand(enabled)
+    }
 
     func refreshProcessingProof() {
         guard let pipeline = renderPipeline else {

@@ -23,6 +23,7 @@ final class DriverCapture: @unchecked Sendable {
 
     // MARK: - Properties
 
+    private let sampleRateService: SampleRateObserving
     private let sampleRate: Float64
     private let bufferSize: UInt32
 
@@ -43,7 +44,9 @@ final class DriverCapture: @unchecked Sendable {
     ///   - sampleRate: Audio sample rate
     ///   - bufferSize: Buffer size in frames
     @MainActor
-    init(registry: DriverDeviceRegistry, sampleRate: Float64, bufferSize: UInt32) {
+    init(registry: DriverDeviceRegistry, sampleRate: Float64, bufferSize: UInt32,
+         sampleRateService: SampleRateObserving = DeviceSampleRateService()) {
+        self.sampleRateService = sampleRateService
         self.sampleRate = sampleRate
         self.bufferSize = bufferSize
     }
@@ -61,6 +64,14 @@ final class DriverCapture: @unchecked Sendable {
             return
         }
 
+        // Rate-setting can fail or acknowledge later. Without SRC, starting a
+        // different-rate reader would reinterpret PCM and eventually lap/starve.
+        let producerRate = sampleRateService.getActualSampleRate(deviceID: deviceID)
+            ?? sampleRateService.getNominalSampleRate(deviceID: deviceID)
+        guard let producerRate, producerRate.isFinite, producerRate == sampleRate else {
+            throw HALIOError.sampleRateMismatch(inputRate: producerRate ?? 0, outputRate: sampleRate)
+        }
+
         // Create and set up shared memory
         let capture = try tryCreateAndSetSharedMemory(deviceID: deviceID)
 
@@ -74,7 +85,7 @@ final class DriverCapture: @unchecked Sendable {
     /// - Returns: Connected capture; preserves the failing operation's error.
     @MainActor
     private func tryCreateAndSetSharedMemory(deviceID: AudioDeviceID) throws -> SharedMemoryCapture {
-        let capture = SharedMemoryCapture(channelCount: 2)
+        let capture = SharedMemoryCapture(channelCount: 2, expectedSampleRate: sampleRate)
 
         do {
             // Create the shared memory file

@@ -97,6 +97,8 @@ final class SharedMemoryCapture: @unchecked Sendable {
     /// Current read position in the ring buffer
     private nonisolated(unsafe) var readIndex: UInt32 = 0
 
+    /// Required PCM rate for the output clock; nil only for standalone transport inspection.
+    private let expectedSampleRate: Double?
     /// Number of channels (should match driver)
     private let channelCount: UInt32
 
@@ -133,7 +135,8 @@ final class SharedMemoryCapture: @unchecked Sendable {
 
     /// Creates a new shared memory capture instance.
     /// - Parameter channelCount: Number of audio channels (must match driver)
-    init(channelCount: UInt32 = 2) {
+    init(channelCount: UInt32 = 2, expectedSampleRate: Double? = nil) {
+        self.expectedSampleRate = expectedSampleRate
         self.channelCount = channelCount
     }
 
@@ -255,6 +258,14 @@ final class SharedMemoryCapture: @unchecked Sendable {
         guard maxFrames > 0, writeIndex < SharedMemoryLayout.ringSize,
               channelCount == self.channelCount, sampleRate.isFinite,
               sampleRate >= 8000, sampleRate <= 768000 else { return nil }
+
+        // A header acknowledgement is required too: a nominal-rate setter alone
+        // cannot prove that this ring contains output-rate PCM. Discard backlog
+        // when acknowledgement arrives, including after a mid-stream rate change.
+        if let expectedSampleRate, sampleRate != expectedSampleRate {
+            firstPoll = true
+            return nil
+        }
 
         // On first poll, sync read position to write position
         if firstPoll {

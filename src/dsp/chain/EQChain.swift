@@ -134,7 +134,7 @@ final class EQChain {
     /// Stages new coefficients for a single band (called from main thread).
     ///
     /// Incremental update path — used for live slider drags.
-    /// Does NOT set `pendingFullReset`, so `applyPendingUpdates()` preserves TPT SVF
+    /// Does NOT change the topology reset generation, so `applyPendingUpdates()` preserves TPT SVF
     /// integrator state and smoothly interpolates parameters per-sample.
     func stageBandUpdate(index: Int, coefficients: SVFCoefficients, bypass: Bool) {
         guard index >= 0 && index < Self.maxBandCount else { return }
@@ -148,9 +148,14 @@ final class EQChain {
             pendingCoefficientsPtr[i] = i < coefficients.count ? coefficients[i] : .identity
             pendingBypassFlagsPtr[i] = i < bypassFlags.count ? bypassFlags[i] : false
         }
-        stagedCount = max(0, min(activeBandCount, Self.maxBandCount))
+        let count = max(0, min(activeBandCount, Self.maxBandCount))
+        // A full publication is also used for volume-driven correction recomposition.
+        // Only a changed cascade topology needs fresh integrator state; parameter
+        // edits use the same TPT smoother as single-band updates. The generation
+        // preserves topology changes even when publications coalesce.
+        if count != stagedCount { stagedResetGeneration &+= 1 }
+        stagedCount = count
         stagedLayerBypass = layerBypass
-        stagedResetGeneration &+= 1
         publish()
     }
 

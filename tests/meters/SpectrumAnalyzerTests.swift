@@ -24,6 +24,46 @@ final class SpectrumAnalyzerTests: XCTestCase {
         (0..<frames).map { amplitude * Float(sin(2 * Double.pi * frequency * Double($0) / 48000)) }
     }
 
+    func testBinGeometryAtEveryIntegerSampleRateFrom8kThrough768k() {
+        for band in 0..<SpectrumAnalyzer.bandCount {
+            let low = 20 * pow(1000, Double(band) / Double(SpectrumAnalyzer.bandCount))
+            let high = 20 * pow(1000, Double(band + 1) / Double(SpectrumAnalyzer.bandCount))
+            for rate in 8000...768000 {
+                let bins = SpectrumAnalyzer.bins(low: low, high: high, sampleRate: Double(rate))
+                if low >= Double(rate) * 0.5 {
+                    if bins != nil { return XCTFail("Above-Nyquist bins at \(rate) / \(band)") }
+                } else if let bins {
+                    if bins.lowerBound < 1 || bins.upperBound >= SpectrumAnalyzer.fftSize / 2 {
+                        return XCTFail("Out-of-bounds bins at \(rate) / \(band)")
+                    }
+                } else { return XCTFail("Missing bins at \(rate) / \(band)") }
+            }
+        }
+    }
+
+    func testEveryKilohertzRateAndStandardRatesHaveFiniteBandsBelowNyquist() {
+        let rates = Array(stride(from: 8000, through: 768000, by: 1000)) + [11025, 22050, 44100, 88200, 176400, 352800, 705600]
+        for rate in rates {
+            let analyzer = SpectrumAnalyzer()
+            analyzer.configure(sampleRate: Double(rate))
+            // Bin-centred tone stays below Nyquist at every supported rate.
+            let bin = max(1, min(43, Int(1000 * Double(SpectrumAnalyzer.fftSize) / Double(rate))))
+            let tone = (0..<SpectrumAnalyzer.fftSize).map {
+                Float(0.5 * sin(2 * Double.pi * Double(bin * $0) / Double(SpectrumAnalyzer.fftSize)))
+            }
+            feed(analyzer, tone)
+            let bands = settledBands(analyzer)
+            XCTAssertTrue(bands.allSatisfy(\.isFinite), "rate \(rate)")
+            for band in 0..<SpectrumAnalyzer.bandCount {
+                let low = 20 * pow(1000, Double(band) / Double(SpectrumAnalyzer.bandCount))
+                if low >= Double(rate) / 2 {
+                    XCTAssertEqual(bands[band], SpectrumAnalyzer.floorDB, "rate \(rate), band \(band)")
+                }
+            }
+            XCTAssertGreaterThan(bands.max() ?? -90, -12, "tone at rate \(rate)")
+        }
+    }
+
     func testSilenceStaysAtTheFloor() {
         let analyzer = SpectrumAnalyzer()
         feed(analyzer, [Float](repeating: 0, count: 8192))

@@ -73,7 +73,7 @@ final class PresetManager: ObservableObject {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
     private let logger = Logger(subsystem: "com.obtentio.equmaczer", category: "PresetManager")
-    private let storage: UserDefaults
+    let storage: UserDefaults
 
     private enum Keys {
         static let selectedPreset = "equalizer.selectedPreset"
@@ -113,7 +113,7 @@ final class PresetManager: ObservableObject {
 
     // MARK: - Initialization
 
-    init(storage: UserDefaults = .standard) {
+    init(storage: UserDefaults = .standard, presetsDirectory: URL? = nil) {
         self.storage = storage
         self.useCounts = storage.dictionary(forKey: Keys.useCounts) as? [String: Int] ?? [:]
         self.encoder = JSONEncoder()
@@ -127,8 +127,11 @@ final class PresetManager: ObservableObject {
         selectedPresetName = storage.string(forKey: Keys.selectedPreset)
 
         // Move any presets left under the previous app's folder, then load
-        migrateLegacyPresetsIfNeeded()
+        if presetsDirectory == nil { migrateLegacyPresetsIfNeeded() }
+        fallbackPresetsDirectory = presetsDirectory
         ensureDirectoryExists()
+        // Installation must inspect disk ownership before replacing factory names.
+        loadAllPresets()
         installFactoryPresetsIfNeeded()
 
         // Select Flat preset by default if none selected
@@ -172,6 +175,11 @@ final class PresetManager: ObservableObject {
             try fileManager.createDirectory(at: presetsDirectory, withIntermediateDirectories: true)
             logger.debug("Presets directory ready: \(self.presetsDirectory.path)")
         } catch {
+            // An injected profile must fail within its own storage boundary.
+            guard fallbackPresetsDirectory == nil else {
+                logger.error("Presets directory unavailable: \(error.localizedDescription)")
+                return
+            }
             let tempFallback = fileManager.temporaryDirectory
                 .appendingPathComponent("equmaczer/Presets", isDirectory: true)
             fallbackPresetsDirectory = tempFallback
@@ -231,6 +239,15 @@ final class PresetManager: ObservableObject {
             .replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return presetsDirectory.appendingPathComponent("\(safeName).\(Preset.fileExtension)")
+    }
+
+    func reportFactoryInstallationFailure(name: String, error: Error) {
+        logger.warning("Factory preset \(name) could not be installed: \(error.localizedDescription)")
+    }
+
+    /// An unreadable existing file is not a missing factory preset; preserve it.
+    func presetFileExists(named name: String) -> Bool {
+        fileManager.fileExists(atPath: fileURL(for: name).path)
     }
 
     // MARK: - CRUD Operations

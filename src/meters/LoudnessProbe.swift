@@ -84,7 +84,13 @@ final class LoudnessProbe: @unchecked Sendable {
     private var recentHopIndex = 0
 
     private static let ringCapacity = 256
-    private let ring: UnsafeMutablePointer<Double>
+    private struct Block {
+        var energy = 0.0
+        var generation: UInt64 = 0
+    }
+    private let ring: UnsafeMutablePointer<Block>
+    private let droppedBlocks = ManagedAtomic<Int>(0)
+    var droppedBlockCount: Int { droppedBlocks.load(ordering: .relaxed) }
     private let ringWrite = ManagedAtomic<Int>(0)
     private let ringRead = ManagedAtomic<Int>(0)
     private let resetGeneration = ManagedAtomic<UInt64>(0)
@@ -92,7 +98,7 @@ final class LoudnessProbe: @unchecked Sendable {
 
     init() {
         ring = .allocate(capacity: Self.ringCapacity)
-        ring.initialize(repeating: 0.0, count: Self.ringCapacity)
+        ring.initialize(repeating: Block(), count: Self.ringCapacity)
     }
 
     deinit {
@@ -148,7 +154,10 @@ final class LoudnessProbe: @unchecked Sendable {
         for frame in 0..<frameCount {
             var frameSum = 0.0
             do {
-                let x = Double(buf0[frame])
+                let sample = buf0[frame]
+                // A malformed sample must not poison the recursive K-filter history.
+                if !sample.isFinite { filterState0 = (FilterState(), FilterState()) }
+                let x = sample.isFinite ? Double(sample) : 0
                 let y1 = s1.b0 * x + s1.b1 * filterState0.stage1.x1 + s1.b2 * filterState0.stage1.x2
                     - s1.a1 * filterState0.stage1.y1 - s1.a2 * filterState0.stage1.y2
                 filterState0.stage1.x2 = filterState0.stage1.x1
@@ -164,7 +173,10 @@ final class LoudnessProbe: @unchecked Sendable {
                 frameSum += y2 * y2
             }
             if hasCh1 {
-                let x = Double(buf1[frame])
+                let sample = buf1[frame]
+                // A malformed sample must not poison the recursive K-filter history.
+                if !sample.isFinite { filterState1 = (FilterState(), FilterState()) }
+                let x = sample.isFinite ? Double(sample) : 0
                 let y1 = s1.b0 * x + s1.b1 * filterState1.stage1.x1 + s1.b2 * filterState1.stage1.x2
                     - s1.a1 * filterState1.stage1.y1 - s1.a2 * filterState1.stage1.y2
                 filterState1.stage1.x2 = filterState1.stage1.x1
@@ -205,7 +217,12 @@ final class LoudnessProbe: @unchecked Sendable {
         }
         let blockZ = (recentHopZ.0 + recentHopZ.1 + recentHopZ.2 + recentHopZ.3) * 0.25
         let write = ringWrite.load(ordering: .relaxed)
-        ring[write & (Self.ringCapacity - 1)] = blockZ
+        // A release from the reader grants reuse. Never lap a reader or wait for it.
+        guard write - ringRead.load(ordering: .acquiring) < Self.ringCapacity else {
+            droppedBlocks.wrappingIncrement(ordering: .relaxed)
+            return
+        }
+        ring[write & (Self.ringCapacity - 1)] = Block(energy: blockZ, generation: appliedResetGeneration)
         ringWrite.store(write + 1, ordering: .releasing)
     }
 
@@ -213,15 +230,13 @@ final class LoudnessProbe: @unchecked Sendable {
     func drainBlocks() -> [Double] {
         let write = ringWrite.load(ordering: .acquiring)
         var read = ringRead.load(ordering: .relaxed)
-        // If the writer lapped the ring, the oldest blocks are lost;
-        // skip to the oldest surviving block.
-        if write - read > Self.ringCapacity {
-            read = write - Self.ringCapacity
-        }
+        // The producer drops on full, so every unread payload stays reader-owned.
+        let generation = resetGeneration.load(ordering: .acquiring)
         var blocks: [Double] = []
         blocks.reserveCapacity(max(0, write - read))
         while read < write {
-            blocks.append(ring[read & (Self.ringCapacity - 1)])
+            let block = ring[read & (Self.ringCapacity - 1)]
+            if block.generation == generation { blocks.append(block.energy) }
             read += 1
         }
         ringRead.store(read, ordering: .releasing)

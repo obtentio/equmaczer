@@ -386,6 +386,8 @@ final class ProcessTapCapture: @unchecked Sendable {
         RenderCallbackContext.zeroFill(output, frameCount: UInt32(requested))
         guard !context.isStopping, requested > 0, let mixer = context.mixer else { return }
         let frames = min(requested, Int(context.maxFrameCount))
+        // One mode per callback prevents a concurrent toggle from applying output gain twice.
+        let mode = context.processingMode
         let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         var receivedFrames = 0
         // Flatten stream channels so both interleaved and planar stereo taps
@@ -422,29 +424,32 @@ final class ProcessTapCapture: @unchecked Sendable {
             }
         }
         context.noteInputFrames(receivedFrames)
-        mixer.process(frameCount: UInt32(frames), treated: context.processingMode == 1)
+        mixer.process(frameCount: UInt32(frames), treated: mode == 1)
         for channel in 0..<min(2, Int(context.channelCount)) {
             context.inputSampleBuffers[channel].update(from: mixer.output(channel), count: frames)
         }
         context.meterInput(frameCount: frames)
-        if context.processingMode != 0 {
+        if mode != 0 {
             context.applyGain(to: context.inputSampleBuffers, frameCount: UInt32(frames),
                               currentGain: &context.inputGainLinear, targetGain: context.getTargetInputGain())
         }
-        if context.processingMode == 1 {
+        if mode == 1 {
             context.measureLoudnessIn(frameCount: UInt32(frames))
             context.processEQ(frameCount: UInt32(frames), skipChannelLayer: true)
-        } else if context.processingMode == 2 {
+        } else if mode == 2 {
             context.applyBypassMatchGain(frameCount: UInt32(frames))
         }
-        if context.processingMode != 1 {
+        if mode != 1 {
             mixer.addSkipped(left: context.inputSampleBuffers[0], right: context.inputSampleBuffers[1], frameCount: frames)
         }
-        context.measureLoudnessOut(frameCount: UInt32(frames))
         let planarOutput = context.prepareInputBufferList(frameCount: UInt32(frames))
-        if context.processingMode != 0 {
-            context.applyOutputGainWithSoftStart(to: planarOutput, frameCount: UInt32(frames))
+        if mode != 0 {
+            // Normal mode already applied this gain before its limiter.
+            if mode != 1 {
+                context.applyOutputGainWithSoftStart(to: planarOutput, frameCount: UInt32(frames))
+            }
         }
+        context.measureLoudnessOut(frameCount: UInt32(frames), normalProcessing: mode == 1)
         context.updateOutputMeters(from: planarOutput, frameCount: UInt32(frames))
         writeFinalOutput(context: context, input: input, output: output, frames: frames)
     }
@@ -472,6 +477,8 @@ final class ProcessTapCapture: @unchecked Sendable {
         RenderCallbackContext.zeroFill(output, frameCount: UInt32(requested))
         guard !context.isStopping, requested > 0 else { return }
         let frames = min(requested, Int(context.maxFrameCount))
+        // One mode per callback prevents a concurrent toggle from applying output gain twice.
+        let mode = context.processingMode
         for channel in 0..<min(2, Int(context.channelCount)) {
             let dest = context.inputSampleBuffers[channel]
             if let resolved = RecordingFeed.resolveChannel(input, channel: context.mixerInputChannelOffset + channel) {
@@ -494,21 +501,24 @@ final class ProcessTapCapture: @unchecked Sendable {
         // empty buffers for a moment, and counting only filled frames tripped the 1.2 s proof.
         context.noteInputFrames(frames)
         context.meterInput(frameCount: frames)
-        if context.processingMode != 0 {
+        if mode != 0 {
             context.applyGain(to: context.inputSampleBuffers, frameCount: UInt32(frames),
                 currentGain: &context.inputGainLinear, targetGain: context.getTargetInputGain())
         }
-        if context.processingMode == 1 {
+        if mode == 1 {
             context.measureLoudnessIn(frameCount: UInt32(frames))
             context.processEQ(frameCount: UInt32(frames))
-        } else if context.processingMode == 2 {
+        } else if mode == 2 {
             context.applyBypassMatchGain(frameCount: UInt32(frames))
         }
-        context.measureLoudnessOut(frameCount: UInt32(frames))
         let planar = context.prepareInputBufferList(frameCount: UInt32(frames))
-        if context.processingMode != 0 {
-            context.applyOutputGainWithSoftStart(to: planar, frameCount: UInt32(frames))
+        if mode != 0 {
+            // Normal mode already applied this gain before its limiter.
+            if mode != 1 {
+                context.applyOutputGainWithSoftStart(to: planar, frameCount: UInt32(frames))
+            }
         }
+        context.measureLoudnessOut(frameCount: UInt32(frames), normalProcessing: mode == 1)
         context.updateOutputMeters(from: planar, frameCount: UInt32(frames))
         writeFinalOutput(context: context, input: input, output: output, frames: frames)
     }

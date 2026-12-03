@@ -22,6 +22,11 @@ final class SpectrumAnalyzer {
 
     private let ring: UnsafeMutablePointer<Float>
     private let writeCounter = ManagedAtomic<Int>(0)
+    private let readCounter = ManagedAtomic<Int>(0)
+    private let droppedSamples = ManagedAtomic<Int>(0)
+    // Control-owned snapshot survives FFT/smoothing ticks with no new publication.
+    private var latestSamples = [Float](repeating: 0, count: fftSize)
+    var droppedSampleCount: Int { droppedSamples.load(ordering: .relaxed) }
     private var sampleRate: Double = 48000
 
     private var smoothed: [Float]
@@ -52,17 +57,32 @@ final class SpectrumAnalyzer {
     }
 
     func configure(sampleRate: Double) {
-        if sampleRate > 0 {
+        if sampleRate.isFinite && sampleRate > 0 {
             self.sampleRate = sampleRate
         }
+    }
+
+    /// Pure bin geometry, shared by the FFT fold and exhaustive rate validation.
+    static func bins(low: Double, high: Double, sampleRate: Double) -> ClosedRange<Int>? {
+        guard sampleRate.isFinite, sampleRate > 0, low < sampleRate * 0.5 else { return nil }
+        let half = fftSize / 2
+        let binWidth = sampleRate / Double(fftSize)
+        let first = min(half - 1, max(1, Int(low / binWidth)))
+        let last = min(half - 1, max(first, Int(high / binWidth) - 1))
+        return first...last
     }
 
     /// Audio thread: appends the mono mix of the first two channels.
     func feed(buffers: [UnsafePointer<Float>], frameCount: Int) {
         guard !buffers.isEmpty, frameCount > 0 else { return }
         var counter = writeCounter.load(ordering: .relaxed)
+        let read = readCounter.load(ordering: .acquiring)
+        let accepted = min(frameCount, Self.ringCapacity - (counter - read))
+        if accepted < frameCount {
+            droppedSamples.wrappingIncrement(by: frameCount - accepted, ordering: .relaxed)
+        }
         let hasSecond = buffers.count > 1
-        for i in 0..<frameCount {
+        for i in 0..<accepted {
             var sample = buffers[0][i]
             if hasSecond {
                 sample = (sample + buffers[1][i]) * 0.5
@@ -81,13 +101,21 @@ final class SpectrumAnalyzer {
         let total = writeCounter.load(ordering: .acquiring)
         guard total > 0, let fftSetup else { return smoothed }
 
-        // Latest `size` samples, oldest first.
-        var samples = [Float](repeating: 0, count: size)
-        let start = total - min(total, size)
-        for i in 0..<size {
-            let index = start + i
-            samples[i] = index >= 0 ? ring[index & (Self.ringCapacity - 1)] : 0
+        // Latest `size` samples, oldest first. The producer cannot reuse these
+        // slots until the reader releases them after copying its owned snapshot.
+        let read = readCounter.load(ordering: .relaxed)
+        if total > read {
+            let available = min(total - read, size)
+            let start = total - available
+            // Keep the preceding window tail when a display tick has < FFT-size
+            // new samples (e.g. 1600 frames at 48 kHz / 30 Hz).
+            for i in 0..<(size - available) { latestSamples[i] = latestSamples[i + available] }
+            for i in 0..<available {
+                latestSamples[size - available + i] = ring[(start + i) & (Self.ringCapacity - 1)]
+            }
+            readCounter.store(total, ordering: .releasing)
         }
+        var samples = latestSamples
         samples = vDSP.multiply(samples, window)
 
         // Real FFT via split-complex packing.
@@ -118,16 +146,18 @@ final class SpectrumAnalyzer {
             }
         }
         let scale = 1.0 / windowSum
-        let binWidth = sampleRate / Double(size)
 
         for band in 0..<Self.bandCount {
             let low = 20.0 * pow(1000.0, Double(band) / Double(Self.bandCount))
             let high = 20.0 * pow(1000.0, Double(band + 1) / Double(Self.bandCount))
-            let firstBin = max(1, Int(low / binWidth))
-            let lastBin = min(half - 1, max(firstBin, Int(high / binWidth) - 1))
+            // Bands wholly above Nyquist have no bins; never construct an inverted range.
+            guard let bins = Self.bins(low: low, high: high, sampleRate: sampleRate) else {
+                smoothed[band] = Self.floorDB
+                continue
+            }
 
             var peakSquared: Float = 0
-            for bin in firstBin...lastBin {
+            for bin in bins {
                 if magnitudes[bin] > peakSquared { peakSquared = magnitudes[bin] }
             }
             let peak = sqrt(peakSquared) * scale

@@ -256,40 +256,49 @@ extension PresetManager {
 
     /// Installs factory presets if they don't exist or version changed.
     func installFactoryPresetsIfNeeded() {
-        let currentVersion = UserDefaults.standard.integer(forKey: Self.factoryVersionKey)
+        let currentVersion = storage.integer(forKey: Self.factoryVersionKey)
         let needsReinstall = currentVersion < Self.factoryPresetVersion
 
+        var installationSucceeded = true
         if needsReinstall {
             for stored in presets where stored.metadata.isFactoryPreset
                 && Self.retiredFactoryPresetNames.contains(stored.metadata.name) {
-                try? deletePreset(named: stored.metadata.name)
+                do { try deletePreset(named: stored.metadata.name) }
+                catch {
+                    installationSucceeded = false
+                    reportFactoryInstallationFailure(name: stored.metadata.name, error: error)
+                }
             }
         }
 
         for factoryPreset in FactoryPresets.all {
-            let existingIndex = presets.firstIndex(where: { $0.metadata.name == factoryPreset.metadata.name })
-
-            if needsReinstall {
-                if let index = existingIndex {
-                    let existingPreset = presets[index]
-                    if existingPreset.metadata.isFactoryPreset {
-                        // Pristine factory preset - safe to replace with updated version
-                        try? savePresetWithoutReload(factoryPreset)
-                    }
-                    // else: user-modified preset, skip to preserve changes
-                } else {
-                    // New factory preset (added in this version), install it
-                    try? savePresetWithoutReload(factoryPreset)
+            let existingPreset = preset(named: factoryPreset.metadata.name)
+            if let existingPreset {
+                // Pristine factory preset - safe to replace with updated version.
+                // User-modified presets are skipped to preserve changes.
+                guard needsReinstall, existingPreset.metadata.isFactoryPreset else { continue }
+            } else {
+                // New factory preset (added in this version), or missing inventory
+                // despite a current sentinel. Never overwrite an unreadable file.
+                guard !presetFileExists(named: factoryPreset.metadata.name) else {
+                    installationSucceeded = false
+                    continue
                 }
             }
-            // When !needsReinstall: do nothing - preserve user's presets
+            do { try savePresetWithoutReload(factoryPreset) }
+            catch {
+                installationSucceeded = false
+                reportFactoryInstallationFailure(name: factoryPreset.metadata.name, error: error)
+            }
         }
 
-        if needsReinstall {
-            UserDefaults.standard.set(Self.factoryPresetVersion, forKey: Self.factoryVersionKey)
-        }
-
-        // Reload once after all factory presets are saved
+        // Reload once after all factory presets are saved. Commit the version
+        // only after successful atomic file writes and a complete readable inventory;
+        // failed/partial installation is retried on the next initialisation.
         loadAllPresets()
+        let inventoryComplete = FactoryPresets.all.allSatisfy { presetExists(named: $0.metadata.name) }
+        if installationSucceeded && inventoryComplete && needsReinstall {
+            storage.set(Self.factoryPresetVersion, forKey: Self.factoryVersionKey)
+        }
     }
 }

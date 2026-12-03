@@ -447,7 +447,8 @@ final class EqumaczerStore: ObservableObject {
             guard let self,
                   let pipeline = routingCoordinator.pipelineManager.renderPipeline
             else { return nil }
-            let rmsDB = Double(pipeline.currentMeters().outputRmsDB.max() ?? -90)
+            guard let freshRMS = pipeline.consumeDoseRMSDB() else { return nil }
+            let rmsDB = Double(freshRMS)
             var volumeDB = 0.0
             if let uid = correctionController.currentDeviceUID,
                let device = deviceManager.device(forUID: uid),

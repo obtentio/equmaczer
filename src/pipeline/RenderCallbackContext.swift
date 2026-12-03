@@ -95,7 +95,10 @@ final class RenderCallbackContext: @unchecked Sendable {
     private let targetBypassMatchGainAtomic = ManagedAtomic<Int32>(1065353216) // Float 1.0 bits
     private nonisolated(unsafe) var bypassMatchGainLinear: Float = 1.0
 
+    private var processingSampleRate: Double = 48000
+
     func configureLoudness(sampleRate: Double) {
+        processingSampleRate = sampleRate
         loudnessInProbe.configure(sampleRate: sampleRate)
         loudnessOutProbe.configure(sampleRate: sampleRate)
         loudnessDisplayProbe.configure(sampleRate: sampleRate)
@@ -154,8 +157,8 @@ final class RenderCallbackContext: @unchecked Sendable {
 
     /// Meters the final processing buffers: into the out probe when
     /// the EQ ran (delta pair), and always into the display probe.
-    func measureLoudnessOut(frameCount: UInt32) {
-        if processingMode == 1 {
+    func measureLoudnessOut(frameCount: UInt32, normalProcessing: Bool? = nil) {
+        if normalProcessing ?? (processingMode == 1) {
             loudnessOutProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
         }
         loudnessDisplayProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
@@ -235,7 +238,7 @@ final class RenderCallbackContext: @unchecked Sendable {
 
     /// Meters enabled flag (stored as Int32 for atomic access).
     /// Written by main thread, read by audio thread.
-    /// When false, meter calculations are skipped entirely.
+    /// When false, visual meter calculations are skipped.
     private let metersEnabledAtomic: ManagedAtomic<Int32> = ManagedAtomic(0) // false
 
     // MARK: - Current Gains (Audio Thread Only)
@@ -307,7 +310,7 @@ final class RenderCallbackContext: @unchecked Sendable {
     }
 
     /// Updates the meters enabled state (called from main thread).
-    /// When disabled, meter calculations are skipped on the audio thread.
+    /// When disabled, visual meter calculations are skipped on the audio thread.
     func setMetersEnabled(_ enabled: Bool) {
         metersEnabledAtomic.store(enabled ? 1 : 0, ordering: .relaxed)
     }
@@ -317,6 +320,14 @@ final class RenderCallbackContext: @unchecked Sendable {
     func setMeterProbe(_ on: Bool) {
         meterProbeAtomic.store(on ? 1 : 0, ordering: .relaxed)
     }
+
+    private let processingProofDemandAtomic = ManagedAtomic<Bool>(false)
+    func setProcessingProofMeterDemand(_ enabled: Bool) {
+        processingProofDemandAtomic.store(enabled, ordering: .relaxed)
+    }
+
+    private let outputEnergyProbe = OutputEnergyProbe()
+    func consumeDoseRMSDB() -> Float? { outputEnergyProbe.consumeRMSDB() }
 
     /// Sets the stopping flag (called from main thread before HAL stop).
     /// When true, render callbacks output silence and return early.
@@ -395,7 +406,9 @@ final class RenderCallbackContext: @unchecked Sendable {
     /// Pre-allocated raw pointer buffers for audio thread hot paths
     /// (avoids Swift Array `swift_beginAccess`/`swift_endAccess` runtime checks on the real-time thread).
     private let gainBuffersPtr: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
-    private let meterChannelPointersPtr: UnsafeMutablePointer<UnsafePointer<Float>>
+    // HAL input and output callbacks run independently; each owns its pointer scratch.
+    private let inputMeterChannelPointersPtr: UnsafeMutablePointer<UnsafePointer<Float>>
+    private let outputMeterChannelPointersPtr: UnsafeMutablePointer<UnsafePointer<Float>>
     private let maxBufferListChannels: Int
 
     /// ITU-R BS.1770-4 4x oversampled True-Peak detectors per channel.
@@ -508,7 +521,8 @@ final class RenderCallbackContext: @unchecked Sendable {
         // Pre-allocate raw pointer arrays and True-Peak detectors/limiters for audio thread hot paths
         self.maxBufferListChannels = max(Int(channelCount), 8)
         self.gainBuffersPtr = UnsafeMutablePointer<UnsafeMutablePointer<Float>>.allocate(capacity: maxBufferListChannels)
-        self.meterChannelPointersPtr = UnsafeMutablePointer<UnsafePointer<Float>>.allocate(capacity: maxBufferListChannels)
+        self.inputMeterChannelPointersPtr = UnsafeMutablePointer<UnsafePointer<Float>>.allocate(capacity: maxBufferListChannels)
+        self.outputMeterChannelPointersPtr = UnsafeMutablePointer<UnsafePointer<Float>>.allocate(capacity: maxBufferListChannels)
         self.inputTruePeakDetectors = (0..<meterChannelCount).map { _ in TruePeakDetector() }
         self.outputTruePeakDetectors = (0..<meterChannelCount).map { _ in TruePeakDetector() }
         self.outputTruePeakLimiters = (0..<Int(channelCount)).map { _ in TruePeakLimiter(ceilingDBTP: limiterCeilingDBTP) }
@@ -553,7 +567,8 @@ final class RenderCallbackContext: @unchecked Sendable {
         }
 
         gainBuffersPtr.deallocate()
-        meterChannelPointersPtr.deallocate()
+        inputMeterChannelPointersPtr.deallocate()
+        outputMeterChannelPointersPtr.deallocate()
 
         // Deallocate the AudioBufferList
         inputBufferListPtr.deallocate()
@@ -596,12 +611,12 @@ final class RenderCallbackContext: @unchecked Sendable {
     func meterInput(frameCount count: Int) {
         let chCount = Int(channelCount)
         for i in 0..<min(chCount, maxBufferListChannels) {
-            meterChannelPointersPtr[i] = inputBufferPointers[i]
+            inputMeterChannelPointersPtr[i] = inputBufferPointers[i]
         }
         updateMeterStorage(
             storage: inputMeterStorage,
             rmsStorage: inputRmsStorage,
-            with: meterChannelPointersPtr,
+            with: inputMeterChannelPointersPtr,
             channelPointerCount: min(chCount, maxBufferListChannels),
             detectors: inputTruePeakDetectors,
             frameCount: count
@@ -664,6 +679,19 @@ final class RenderCallbackContext: @unchecked Sendable {
         to bufferList: UnsafeMutablePointer<AudioBufferList>,
         frameCount: UInt32
     ) {
+        let target = nextOutputGainTarget(frameCount: frameCount)
+        applyGain(to: bufferList, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: target)
+    }
+
+    /// Applies output gain to the owned processing buffers, before limiting and analysis.
+    @inline(__always)
+    func applyProcessingOutputGainWithSoftStart(frameCount: UInt32) {
+        let target = nextOutputGainTarget(frameCount: frameCount)
+        applyGain(to: processingBuffers, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: target)
+    }
+
+    @inline(__always)
+    private func nextOutputGainTarget(frameCount: UInt32) -> Float {
         let targetGain = getTargetOutputGain()
         let framesRemaining = softStartFramesRemainingAtomic.load(ordering: .acquiring)
 
@@ -676,13 +704,12 @@ final class RenderCallbackContext: @unchecked Sendable {
             let maxGainIncrease = gainPerFrame * Float(framesThisCallback)
             let effectiveTarget = min(targetGain, outputGainLinear + maxGainIncrease)
 
-            applyGain(to: bufferList, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: effectiveTarget)
-
             let newRemaining = max(0, Int(framesRemaining) - Int(frameCount))
             softStartFramesRemainingAtomic.store(Int32(newRemaining), ordering: .releasing)
+            return effectiveTarget
         } else {
             // No soft start: normal per-callback gain ramping
-            applyGain(to: bufferList, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: targetGain)
+            return targetGain
         }
     }
 
@@ -704,15 +731,16 @@ final class RenderCallbackContext: @unchecked Sendable {
         if let capture = driverCapture {
             // Direct capture: poll shared memory → inputBuffers (= processingBuffers)
             // Read exactly frameCount frames (the output device's requested amount).
-            // The shared memory ring (65536 frames) absorbs clock drift — we consume
-            // at the output device's rate, not the driver's rate. This prevents
-            // over-consumption that causes periodic overflow resets and artefacts.
-            guard let (polled, _, channelCount) = capture.pollIntoBuffers(
+            // The shared memory ring (65536 frames) absorbs bounded clock jitter;
+            // nominal sample rates must match because this path has no SRC.
+            // Reading the output request prevents over-consumption that causes
+            // periodic overflow resets and artefacts.
+            guard let (polled, captureRate, channelCount) = capture.pollIntoBuffers(
                 destBuffers: inputBuffers,
                 maxFrames: frameCount
             ) else { return 0 }
 
-            guard channelCount == self.channelCount else { return 0 }
+            guard channelCount == self.channelCount, captureRate == processingSampleRate else { return 0 }
 
             let polledCount = Int(polled)
             noteInputFrames(polledCount)
@@ -747,12 +775,12 @@ final class RenderCallbackContext: @unchecked Sendable {
             // Update input meters (4x oversampled True-Peak in dBTP)
             let chCount = Int(self.channelCount)
             for i in 0..<min(chCount, maxBufferListChannels) {
-                meterChannelPointersPtr[i] = inputBufferPointers[i]
+                inputMeterChannelPointersPtr[i] = inputBufferPointers[i]
             }
             updateMeterStorage(
                 storage: inputMeterStorage,
                 rmsStorage: inputRmsStorage,
-                with: meterChannelPointersPtr,
+                with: inputMeterChannelPointersPtr,
                 channelPointerCount: min(chCount, maxBufferListChannels),
                 detectors: inputTruePeakDetectors,
                 frameCount: requestedCount
@@ -820,6 +848,9 @@ final class RenderCallbackContext: @unchecked Sendable {
             mixer?.addSkipped(left: processingBuffers[0], right: processingBuffers[1], frameCount: count)
         }
 
+        // All audible normal-mode gain, including soft start, must precede protection.
+        applyProcessingOutputGainWithSoftStart(frameCount: frameCount)
+
         // Ceiling limiting comes last, jointly: in Linked channel mode
         // both channels share one gain trajectory; in Stereo mode each
         // channel limits independently.
@@ -858,7 +889,7 @@ final class RenderCallbackContext: @unchecked Sendable {
         withUnsafeMutablePointer(to: &bufferList.pointee.mBuffers) { buffersPtr in
             for i in 0..<bufferCount {
                 if let data = buffersPtr[i].mData?.assumingMemoryBound(to: Float.self) {
-                    meterChannelPointersPtr[validCount] = UnsafePointer(data)
+                    outputMeterChannelPointersPtr[validCount] = UnsafePointer(data)
                     validCount += 1
                 }
             }
@@ -866,10 +897,15 @@ final class RenderCallbackContext: @unchecked Sendable {
         if validCount == 0 {
             return
         }
+        outputEnergyProbe.feed(
+            left: outputMeterChannelPointersPtr[0],
+            right: validCount > 1 ? outputMeterChannelPointersPtr[1] : nil,
+            frameCount: min(Int(frameCount), framesPerBuffer)
+        )
         updateMeterStorage(
             storage: outputMeterStorage,
             rmsStorage: outputRmsStorage,
-            with: meterChannelPointersPtr,
+            with: outputMeterChannelPointersPtr,
             channelPointerCount: validCount,
             detectors: outputTruePeakDetectors,
             frameCount: Int(frameCount)
@@ -926,9 +962,11 @@ final class RenderCallbackContext: @unchecked Sendable {
         detectors: [TruePeakDetector],
         frameCount: Int
     ) {
-        // Skip all meter calculations when meters are disabled
-        guard metersEnabledAtomic.load(ordering: .relaxed) != 0
-                || meterProbeAtomic.load(ordering: .relaxed) != 0 else { return }
+        // Skip visual analysis when meters are disabled. Settings owns a separate
+        // RMS demand; it must neither rely on nor cancel startup's meter probe.
+        let peakDemand = metersEnabledAtomic.load(ordering: .relaxed) != 0
+            || meterProbeAtomic.load(ordering: .relaxed) != 0
+        guard peakDemand || processingProofDemandAtomic.load(ordering: .relaxed) else { return }
 
         let safeFrameCount = min(frameCount, framesPerBuffer)
         let silenceBits = Self.silenceDB.bitPattern
@@ -956,9 +994,11 @@ final class RenderCallbackContext: @unchecked Sendable {
             var frame = 0
             while frame < safeFrameCount {
                 let sample = buffer[frame]
-                let tp = detector.processSample(sample)
-                if tp > truePeak {
-                    truePeak = tp
+                if peakDemand {
+                    let tp = detector.processSample(sample)
+                    if tp > truePeak {
+                        truePeak = tp
+                    }
                 }
                 sumSquares += sample * sample
                 frame += 1
@@ -966,7 +1006,7 @@ final class RenderCallbackContext: @unchecked Sendable {
             let db = AudioMath.linearToDB(max(truePeak, 1e-7), silence: Self.silenceDB)
             let rms = sqrt(sumSquares / Float(safeFrameCount))
             let rmsDb = AudioMath.linearToDB(max(rms, 1e-7), silence: Self.silenceDB)
-            storage[channel].store(db.bitPattern, ordering: .relaxed)
+            if peakDemand { storage[channel].store(db.bitPattern, ordering: .relaxed) }
             rmsStorage[channel].store(rmsDb.bitPattern, ordering: .relaxed)
         }
     }

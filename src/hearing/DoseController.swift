@@ -54,8 +54,7 @@ final class DoseController: ObservableObject {
         sampleTask = nil
     }
 
-    private func sample() {
-        let now = Date()
+    func sample(at now: Date = Date()) {
         defer { lastSampleAt = now }
         guard let last = lastSampleAt,
               let level = levelProvider?()

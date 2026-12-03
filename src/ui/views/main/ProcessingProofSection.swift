@@ -40,6 +40,8 @@ struct ProcessingProofSection: View {
                 .padding(.vertical, 8)
         }
         .task {
+            meterStore.setProcessingProofDemand(true)
+            defer { meterStore.setProcessingProofDemand(false) }
             while !Task.isCancelled {
                 meterStore.refreshProcessingProof()
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
