@@ -20,21 +20,26 @@ final class OutputLimiterCeilingTests: XCTestCase {
         let peak = (0..<64).reduce(Float(0)) { peak, _ in max(peak, detector.processSample(2)) }
         for transport in [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeBluetoothLE] {
             let ceiling = OutputLimiterCeiling.dbTP(for: device(transport))
-            let context = RenderCallbackContext(inputHALUnit: nil, channelCount: 2, maxFrameCount: 64,
-                                                limiterCeilingDBTP: ceiling)
-            context.configureLimiters(sampleRate: 48000)
-            for buffer in context.inputSampleBuffers {
-                buffer.update(repeating: 2, count: 64)
-            }
-            for _ in 0..<100 {
-                context.writeToRingBuffers(frameCount: 64)
-                XCTAssertEqual(context.provideFrames(frameCount: 64), 64)
-                context.processEQ(frameCount: 64)
-            }
+            let context = renderedContext(ceiling: ceiling)
             for reduction in context.limiterGainReductionDB() {
                 XCTAssertEqual(reduction, 20 * log10(peak) - ceiling, accuracy: 0.05)
             }
         }
+    }
+
+    private func renderedContext(ceiling: Float) -> RenderCallbackContext {
+        let context = RenderCallbackContext(inputHALUnit: nil, channelCount: 2, maxFrameCount: 64,
+                                            limiterCeilingDBTP: ceiling)
+        context.configureLimiters(sampleRate: 48000)
+        for buffer in context.inputSampleBuffers {
+            buffer.update(repeating: 2, count: 64)
+        }
+        for _ in 0..<100 {
+            context.writeToRingBuffers(frameCount: 64)
+            XCTAssertEqual(context.provideFrames(frameCount: 64), 64)
+            context.processEQ(frameCount: 64)
+        }
+        return context
     }
 
     private func device(_ transport: UInt32) -> AudioDevice {
@@ -71,35 +76,49 @@ final class LiveSettingsImportTests: XCTestCase {
         var incoming = store.currentSnapshot
         incoming.inputGain = -9
         incoming.outputGain = -4
+
         incoming.globalBypass = true
         incoming.autoPreampEnabled = false
+
         incoming.loudnessEnabled = true
         incoming.loudnessStrength = 0.8
+
         incoming.spectrumEnabled = false
         incoming.metersEnabled = false
+
         incoming.correctionEnabled = false
         incoming.channelEnabled = false
+
         incoming.channelMode = .stereo
         incoming.channelFocus = .right
+
         incoming.leftState.userEQ.bands[0].gain = 3
         incoming.rightState.userEQ.bands[0].gain = -6
         incoming.rightState.userEQ.activeBandCount = 32
+
         try store.importSettings(data: JSONEncoder().encode(incoming))
         XCTAssertEqual(store.inputGain, -9)
         XCTAssertEqual(store.outputGain, -4)
+
         XCTAssertTrue(store.isBypassed)
         XCTAssertFalse(store.autoPreampEnabled)
+
         XCTAssertTrue(store.loudnessEnabled)
         XCTAssertEqual(store.loudnessStrength, 0.8)
+
         XCTAssertFalse(store.spectrumEnabled)
         XCTAssertFalse(store.meterStore.metersEnabled)
+
         XCTAssertFalse(store.correctionController.enabled)
         XCTAssertFalse(store.channelController.enabled)
+
         XCTAssertEqual(store.channelMode, .stereo)
         XCTAssertEqual(store.channelFocus, .right)
+
         XCTAssertEqual(store.eqConfiguration.activeBandCount, 32)
         XCTAssertEqual(store.eqConfiguration.leftState.userEQ.bands[0].gain, 3)
         XCTAssertEqual(store.eqConfiguration.rightState.userEQ.bands[0].gain, -6)
+
         XCTAssertEqual(try encoded(store.currentSnapshot), try encoded(store.persistence.load()!))
     }
 

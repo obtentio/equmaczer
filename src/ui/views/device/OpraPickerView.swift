@@ -19,6 +19,42 @@ struct OpraPickerView: View {
 
     private static let maxRenderedProducts = 200
 
+    private func presetLabel(_ preset: OpraPreset) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(preset.author)
+                .font(.body)
+                .fontWeight(.medium)
+            if let details = preset.details {
+                Text(details)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("\(preset.bands.count) bands · preamp \(preset.preampDB, specifier: "%.1f") dB")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func presetButton(_ product: OpraProduct, _ preset: OpraPreset) -> some View {
+        Button {
+            onSelect(product, preset)
+            dismiss()
+        } label: {
+            presetLabel(preset)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func productSection(_ product: OpraProduct) -> some View {
+        Section {
+            ForEach(Array(product.presets.enumerated()), id: \.offset) { _, preset in
+                presetButton(product, preset)
+            }
+        } header: {
+            Text(product.vendorName.map { "\($0) \(product.name)" } ?? product.name)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Choose a correction")
@@ -29,31 +65,7 @@ struct OpraPickerView: View {
 
             List {
                 ForEach(renderedProducts, id: \.id) { product in
-                    Section {
-                        ForEach(Array(product.presets.enumerated()), id: \.offset) { _, preset in
-                            Button {
-                                onSelect(product, preset)
-                                dismiss()
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.author)
-                                        .font(.body)
-                                        .fontWeight(.medium)
-                                    if let details = preset.details {
-                                        Text(details)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text("\(preset.bands.count) bands · preamp \(preset.preampDB, specifier: "%.1f") dB")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    } header: {
-                        Text(product.vendorName.map { "\($0) \(product.name)" } ?? product.name)
-                    }
+                    productSection(product)
                 }
             }
             .listStyle(.inset)

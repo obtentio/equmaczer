@@ -16,6 +16,88 @@ struct ChannelsSettingsTab: View {
     @ObservedObject var exclusionStore: ExclusionStore
     var sceneRules: SceneRuleStore = .shared
 
+    private func appRow(_ bundleID: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingsRow(label: Self.appName(forBundleID: bundleID), caption: bundleID) {
+                Menu((controller.state.assignments[bundleID] ?? ChannelResolver.builtInAssignments[bundleID])?.displayName ?? "Assign") {
+                    ForEach(AudioChannel.allCases) { channel in
+                        Button(channel.displayName) { controller.assign(bundleID: bundleID, to: channel) }
+                    }
+                    Button("Unassign") { controller.unassign(bundleID: bundleID) }
+                }
+            }
+            Toggle("Skip EQ", isOn: skipBinding(bundleID)).toggleStyle(.checkbox).font(.eqT2).tint(Color.eqG80)
+            AppVolumeSlider(store: store, bundleID: bundleID)
+        }
+    }
+
+    @ViewBuilder
+    private func treatmentRow(_ channel: AudioChannel) -> some View {
+        SettingsRow(
+            label: channel.displayName,
+            caption: controller.failedTapChannels.contains(channel) ? "Tap unavailable — channel processing silent" : (controller.activeChannel == channel ? "ACTIVE" : nil)
+        ) {
+            Picker("", selection: treatmentBinding(channel)) {
+                ForEach(FactoryPresets.all, id: \.metadata.name) { preset in
+                    Text(preset.metadata.name).tag(preset.metadata.name)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(width: 170)
+        }
+        if channel.supportsDialogue {
+            SettingsRow(label: "Dialogue", caption: "Speech clarity — \(channel.displayName)") {
+                Toggle("", isOn: dialogueBinding(channel))
+                    .labelsHidden()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var callSettings: some View {
+        SettingsRow(
+            label: "During calls",
+            caption: CallDuckPolicy.caption(for: controller.state.duringCalls)
+        ) {
+            Picker("During calls", selection: duringCallsBinding) {
+                Text("Lower to 15%").tag(DuringCallsMode.lower)
+                Text("Pause").tag(DuringCallsMode.pause)
+                Text("Nothing").tag(DuringCallsMode.nothing)
+            }.labelsHidden().pickerStyle(.menu)
+        }
+
+        if controller.state.duringCalls == .lower, !controller.canDuck, case .active = store.routingStatus {
+            Text(CallDuckPolicy.driverNote)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        SettingsRow(
+            label: "Call-cliff save",
+            caption: "When a call drops a Bluetooth headset to voice quality, offer the switch below. Call apps that follow the system default microphone let go of the headset, and its music quality returns."
+        ) {
+            Toggle("", isOn: cliffBinding)
+                .labelsHidden()
+        }
+
+        if let offer = cliffController.offer {
+            rescueOffer("\(offer.headsetName) has dropped to call quality — the call is using its microphone.", button: "Switch microphone to \(offer.microphone.name)", action: cliffController.switchMicrophone)
+        }
+
+        if cliffController.cliffWithoutAlternative {
+            Text("Your headset has dropped to call quality, and there is no other microphone to switch to.")
+                .font(.eqT2)
+                .foregroundStyle(Color.eqG60)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+        }
+
+        if let restore = cliffController.restoreOffer {
+            rescueOffer("The call is over — the microphone is still set to the one the rescue chose.", button: "Switch microphone back to \(restore.name)", action: cliffController.switchBack)
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             ScrollView {
@@ -35,6 +117,15 @@ struct ChannelsSettingsTab: View {
             }
         }
         .frame(minHeight: 570)
+    }
+
+    private func rescueOffer(_ text: String, button: String, action: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text).font(.eqT2).foregroundStyle(Color.eqG95)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(button, action: action).font(.eqT2)
+        }
+        .padding(.vertical, 8)
     }
 
     private var channelSection: some View {
@@ -58,122 +149,39 @@ struct ChannelsSettingsTab: View {
                 .frame(width: 130)
             }
 
-            SettingsRow(
-                label: "During calls",
-                caption: CallDuckPolicy.caption(for: controller.state.duringCalls)
-            ) {
-                Picker("During calls", selection: duringCallsBinding) {
-                    Text("Lower to 15%").tag(DuringCallsMode.lower)
-                    Text("Pause").tag(DuringCallsMode.pause)
-                    Text("Nothing").tag(DuringCallsMode.nothing)
-                }.labelsHidden().pickerStyle(.menu)
-            }
-
-            if controller.state.duringCalls == .lower, !controller.canDuck, case .active = store.routingStatus {
-                Text(CallDuckPolicy.driverNote)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            SettingsRow(
-                label: "Call-cliff save",
-                caption: "When a call drops a Bluetooth headset to voice quality, offer the switch below. Call apps that follow the system default microphone let go of the headset, and its music quality returns."
-            ) {
-                Toggle("", isOn: cliffBinding)
-                    .labelsHidden()
-            }
-
-            if let offer = cliffController.offer {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("\(offer.headsetName) has dropped to call quality — the call is using its microphone.")
-                        .font(.eqT2)
-                        .foregroundStyle(Color.eqG95)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Switch microphone to \(offer.microphone.name)") {
-                        cliffController.switchMicrophone()
-                    }
-                    .font(.eqT2)
-                }
-                .padding(.vertical, 8)
-            }
-
-            if cliffController.cliffWithoutAlternative {
-                Text("Your headset has dropped to call quality, and there is no other microphone to switch to.")
-                    .font(.eqT2)
-                    .foregroundStyle(Color.eqG60)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 8)
-            }
-
-            if let restore = cliffController.restoreOffer {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("The call is over — the microphone is still set to the one the rescue chose.")
-                        .font(.eqT2)
-                        .foregroundStyle(Color.eqG95)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Switch microphone back to \(restore.name)") {
-                        cliffController.switchBack()
-                    }
-                    .font(.eqT2)
-                }
-                .padding(.vertical, 8)
-            }
-
+            callSettings
 
             SettingsSectionHeader(title: "Treatments")
             ForEach(AudioChannel.allCases) { channel in
-                SettingsRow(
-                    label: channel.displayName,
-                    caption: controller.failedTapChannels.contains(channel) ? "Tap unavailable — channel processing silent" : (controller.activeChannel == channel ? "ACTIVE" : nil)
-                ) {
-                    Picker("", selection: treatmentBinding(channel)) {
-                        ForEach(FactoryPresets.all, id: \.metadata.name) { preset in
-                            Text(preset.metadata.name).tag(preset.metadata.name)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(width: 170)
-                }
-                if channel.supportsDialogue {
-                    SettingsRow(label: "Dialogue", caption: "Speech clarity — \(channel.displayName)") {
-                        Toggle("", isOn: dialogueBinding(channel))
-                            .labelsHidden()
-                    }
-                }
+                treatmentRow(channel)
             }
-
         }
+    }
+
+    private func skipBinding(_ bundleID: String) -> Binding<Bool> {
+        Binding(get: { exclusionStore.contains(bundleID) }, set: { skip in
+            if skip { store.excludeApp(bundleID: bundleID, name: Self.appName(forBundleID: bundleID)) }
+            else { store.includeApp(bundleID: bundleID) }
+        })
+    }
+
+    private var appIDs: [String] {
+        Array(Set(controller.state.assignments.keys).union(ChannelResolver.builtInAssignments.keys).union(controller.heardUnassignedIDs).union(exclusionStore.bundleIDs).union(store.appVolumes.keys).union(controller.playingBundleIDs)).sorted()
     }
 
     private var appsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SettingsSectionHeader(title: "Apps")
-                let ids = Array(Set(controller.state.assignments.keys).union(ChannelResolver.builtInAssignments.keys).union(controller.heardUnassignedIDs).union(exclusionStore.bundleIDs).union(store.appVolumes.keys).union(controller.playingBundleIDs)).sorted()
-                PagedList(items: ids, id: \.self, pageSize: 4) { bundleID in
-                    VStack(alignment: .leading, spacing: 4) {
-                        SettingsRow(label: Self.appName(forBundleID: bundleID), caption: bundleID) {
-                            Menu((controller.state.assignments[bundleID] ?? ChannelResolver.builtInAssignments[bundleID])?.displayName ?? "Assign") {
-                                ForEach(AudioChannel.allCases) { channel in
-                                    Button(channel.displayName) { controller.assign(bundleID: bundleID, to: channel) }
-                                }
-                                Button("Unassign") { controller.unassign(bundleID: bundleID) }
-                            }
-                        }
-                        Toggle("Skip EQ", isOn: Binding(get: { exclusionStore.contains(bundleID) }, set: { skip in
-                            if skip { store.excludeApp(bundleID: bundleID, name: Self.appName(forBundleID: bundleID)) }
-                            else { store.includeApp(bundleID: bundleID) }
-                        })).toggleStyle(.checkbox).font(.eqT2).tint(Color.eqG80)
-                        AppVolumeSlider(store: store, bundleID: bundleID)
-                    }
+            PagedList(items: appIDs, id: \.self, pageSize: 4) { bundleID in
+                appRow(bundleID)
+            }
+            AppVolumeNotice(store: store)
+            Menu("Add app…") {
+                ForEach(AudioChannel.allCases) { channel in
+                    Button("Add to \(channel.displayName)") { pickApp(for: channel) }
                 }
-                AppVolumeNotice(store: store)
-                Menu("Add app…") {
-                    ForEach(AudioChannel.allCases) { channel in
-                        Button("Add to \(channel.displayName)") { pickApp(for: channel) }
-                    }
-                }
-                Button("Exclude app…") { chooseAppToExclude() }
+            }
+            Button("Exclude app…") { chooseAppToExclude() }
         }
     }
 
@@ -185,49 +193,23 @@ struct ChannelsSettingsTab: View {
     }
 
     private var pinBinding: Binding<AudioChannel?> {
-        Binding(
-            get: { controller.state.pinned },
-            set: { controller.setPinned($0) }
-        )
+        Binding(get: { controller.state.pinned }, set: { controller.setPinned($0) })
     }
 
     private var duringCallsBinding: Binding<DuringCallsMode> {
-        Binding(
-            get: { controller.state.duringCalls },
-            set: { controller.setDuringCalls($0) }
-        )
+        Binding(get: { controller.state.duringCalls }, set: { controller.setDuringCalls($0) })
     }
 
     private var cliffBinding: Binding<Bool> {
-        Binding(
-            get: { controller.state.callCliffSaveEnabled },
-            set: { controller.setCallCliffSaveEnabled($0) }
-        )
+        Binding(get: { controller.state.callCliffSaveEnabled }, set: { controller.setCallCliffSaveEnabled($0) })
     }
 
     private func treatmentBinding(_ channel: AudioChannel) -> Binding<String> {
-        Binding(
-            get: { controller.state.treatmentName(for: channel) },
-            set: { controller.setTreatment(channel, presetName: $0) }
-        )
+        Binding(get: { controller.state.treatmentName(for: channel) }, set: { controller.setTreatment(channel, presetName: $0) })
     }
 
     private func dialogueBinding(_ channel: AudioChannel) -> Binding<Bool> {
-        Binding(
-            get: { controller.state.dialogue.contains(channel) },
-            set: { controller.setDialogue(channel, enabled: $0) }
-        )
-    }
-
-    private func assignmentBinding(_ bundleID: String) -> Binding<AudioChannel> {
-        Binding(
-            get: {
-                controller.state.assignments[bundleID]
-                    ?? ChannelResolver.builtInAssignments[bundleID]
-                    ?? .music
-            },
-            set: { controller.assign(bundleID: bundleID, to: $0) }
-        )
+        Binding(get: { controller.state.dialogue.contains(channel) }, set: { controller.setDialogue(channel, enabled: $0) })
     }
 
     // MARK: - Helpers

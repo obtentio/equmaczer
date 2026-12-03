@@ -18,6 +18,88 @@ struct HearingSettingsTab: View {
         _section = State(initialValue: initialSection)
     }
 
+    @ViewBuilder
+    private var adjustmentsSection: some View {
+        Text("Relative adjustments, tuned by ear — not a hearing measurement. Headphones and volume change what you hear, so set each side where speech and music sound balanced to you.")
+            .font(.eqT2)
+            .foregroundStyle(Color.eqG60)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.bottom, 8)
+
+        SettingsRow(label: "Hearing layer") {
+            Toggle("", isOn: enabledBinding)
+                .labelsHidden()
+        }
+
+        SettingsRow(label: "Source", caption: "Where the layer's curve comes from") {
+            HStack(spacing: 10) {
+                Text(controller.state.sourceLabel)
+                    .font(.eqT2Medium)
+                    .foregroundStyle(Color.eqG95)
+                Button("Enter audiogram…") { section = "Audiogram" }
+            }
+        }
+
+        SettingsRow(label: "Setup") {
+            Button("Guided setup…") { showRitual = true }
+                .help("Pre-flight checks, a named scope, then the shelves one at a time — each confirmed before the next")
+        }
+        .sheet(isPresented: $showRitual) {
+            HearingRitualView(store: store, controller: controller)
+        }
+
+        SettingsSectionHeader(title: "Left ear")
+        earSliders(
+            low: controller.state.leftLowDB,
+            high: controller.state.leftHighDB,
+            onLow: { controller.setLeftLow($0) },
+            onHigh: { controller.setLeftHigh($0) }
+        )
+        .disabled(!controller.state.enabled)
+
+        SettingsSectionHeader(title: "Right ear")
+        earSliders(
+            low: controller.state.rightLowDB,
+            high: controller.state.rightHighDB,
+            onLow: { controller.setRightLow($0) },
+            onHigh: { controller.setRightHigh($0) }
+        )
+        .disabled(!controller.state.enabled)
+
+        Button("Reset both ears") { controller.reset() }
+            .padding(.top, 12)
+            .disabled(!controller.state.enabled || isFlat)
+    }
+
+    private func thresholdColumn(_ ear: HearingEar) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SettingsSectionHeader(title: ear == .left ? "Left ear" : "Right ear")
+            ForEach(Audiogram.frequencies.indices, id: \.self) { index in
+                thresholdRow(ear: ear, index: index)
+            }
+        }
+    }
+
+    private var doseBars: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ForEach(doseController.week) { day in
+                doseBar(day)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func doseBar(_ day: DoseController.DayDose) -> some View {
+        VStack(spacing: 4) {
+            Rectangle()
+                .fill(Color.eqG60)
+                .frame(width: 24, height: barHeight(for: day.fraction))
+            Text(day.label)
+                .font(.eqT0)
+                .foregroundStyle(Color.eqG60)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Picker("Hearing section", selection: $section) {
@@ -26,57 +108,7 @@ struct HearingSettingsTab: View {
                 Text("Estimated dose").tag("Dose")
             }.pickerStyle(.segmented).padding(.bottom, 12)
             if section == "Adjustments" {
-
-            Text("Relative adjustments, tuned by ear — not a hearing measurement. Headphones and volume change what you hear, so set each side where speech and music sound balanced to you.")
-                .font(.eqT2)
-                .foregroundStyle(Color.eqG60)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 8)
-
-            SettingsRow(label: "Hearing layer") {
-                Toggle("", isOn: enabledBinding)
-                    .labelsHidden()
-            }
-
-            SettingsRow(label: "Source", caption: "Where the layer's curve comes from") {
-                HStack(spacing: 10) {
-                    Text(controller.state.sourceLabel)
-                        .font(.eqT2Medium)
-                        .foregroundStyle(Color.eqG95)
-                    Button("Enter audiogram…") { section = "Audiogram" }
-                }
-            }
-
-            SettingsRow(label: "Setup") {
-                Button("Guided setup…") { showRitual = true }
-                    .help("Pre-flight checks, a named scope, then the shelves one at a time — each confirmed before the next")
-            }
-            .sheet(isPresented: $showRitual) {
-                HearingRitualView(store: store, controller: controller)
-            }
-
-            SettingsSectionHeader(title: "Left ear")
-            earSliders(
-                low: controller.state.leftLowDB,
-                high: controller.state.leftHighDB,
-                onLow: { controller.setLeftLow($0) },
-                onHigh: { controller.setLeftHigh($0) }
-            )
-            .disabled(!controller.state.enabled)
-
-            SettingsSectionHeader(title: "Right ear")
-            earSliders(
-                low: controller.state.rightLowDB,
-                high: controller.state.rightHighDB,
-                onLow: { controller.setRightLow($0) },
-                onHigh: { controller.setRightHigh($0) }
-            )
-            .disabled(!controller.state.enabled)
-
-            Button("Reset both ears") { controller.reset() }
-                .padding(.top, 12)
-                .disabled(!controller.state.enabled || isFlat)
-
+                adjustmentsSection
             } else if section == "Audiogram" { audiogramSection } else { doseSection }
             Spacer(minLength: 0)
         }
@@ -88,19 +120,7 @@ struct HearingSettingsTab: View {
     private var doseSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsSectionHeader(title: "This week — estimated dose")
-            HStack(alignment: .bottom, spacing: 8) {
-                ForEach(doseController.week) { day in
-                    VStack(spacing: 4) {
-                        Rectangle()
-                            .fill(Color.eqG60)
-                            .frame(width: 24, height: barHeight(for: day.fraction))
-                        Text(day.label)
-                            .font(.eqT0)
-                            .foregroundStyle(Color.eqG60)
-                    }
-                }
-            }
-            .padding(.vertical, 8)
+            doseBars
             Text(String(format: "About %.0f%% of the weekly reference — 80 dBA for 40 hours.", doseController.weeklyPercent))
                 .font(.eqT2)
                 .foregroundStyle(Color.eqG95)
@@ -133,12 +153,7 @@ struct HearingSettingsTab: View {
             }
             HStack(alignment: .top, spacing: 32) {
                 ForEach(HearingEar.allCases, id: \.self) { ear in
-                    VStack(alignment: .leading, spacing: 4) {
-                        SettingsSectionHeader(title: ear == .left ? "Left ear" : "Right ear")
-                        ForEach(Audiogram.frequencies.indices, id: \.self) { index in
-                            thresholdRow(ear: ear, index: index)
-                        }
-                    }
+                    thresholdColumn(ear)
                 }
             }
             Button("Clear audiogram") { controller.clearAudiogram() }

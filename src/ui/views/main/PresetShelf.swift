@@ -57,6 +57,26 @@ struct SavedSnapshotsView: View {
     @EnvironmentObject var store: EqumaczerStore
     @ObservedObject private var snapshots = SnapshotStore.shared
 
+    private func snapshotRow(_ entry: SnapshotStore.Entry) -> some View {
+        HStack(spacing: 8) {
+            Text(entry.name)
+                .font(.eqT2)
+                .foregroundStyle(Color.eqG80)
+                .lineLimit(1)
+            Spacer()
+            Button("Apply") { store.applySoundCapture(entry.capture, label: "Apply snapshot") }
+                .buttonStyle(.plain)
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG95)
+            Button("Delete") {
+                deleteSnapshot(entry)
+            }
+                .buttonStyle(.plain)
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG60)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Saved snapshots from earlier versions").font(.eqT1)
@@ -65,38 +85,26 @@ struct SavedSnapshotsView: View {
                     .font(.eqT2).foregroundStyle(Color.eqG60)
             }
             PagedList(items: snapshots.entries, id: \.id) { entry in
-                HStack(spacing: 8) {
-                    Text(entry.name)
-                        .font(.eqT2)
-                        .foregroundStyle(Color.eqG80)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Apply") { store.applySoundCapture(entry.capture, label: "Apply snapshot") }
-                        .buttonStyle(.plain)
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG95)
-                    Button("Delete") {
-                        let shelf = snapshots
-                        let index = shelf.entries.firstIndex { $0.id == entry.id } ?? 0
-                        shelf.remove(id: entry.id)
-                        store.registerUndo(label: "Delete snapshot", redo: {
-                            guard shelf.entries.contains(where: { $0.id == entry.id }) else { return false }
-                            shelf.remove(id: entry.id)
-                            return true
-                        }) {
-                            guard !shelf.entries.contains(where: { $0.id == entry.id }) else { return false }
-                            shelf.entries.insert(entry, at: min(index, shelf.entries.count))
-                            return true
-                        }
-                    }
-                        .buttonStyle(.plain)
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG60)
-                }
+                snapshotRow(entry)
             }
             Spacer()
         }
     }
+    private func deleteSnapshot(_ entry: SnapshotStore.Entry) {
+        let shelf = snapshots
+        let index = shelf.entries.firstIndex { $0.id == entry.id } ?? 0
+        shelf.remove(id: entry.id)
+        store.registerUndo(label: "Delete snapshot", redo: {
+            guard shelf.entries.contains(where: { $0.id == entry.id }) else { return false }
+            shelf.remove(id: entry.id)
+            return true
+        }) {
+            guard !shelf.entries.contains(where: { $0.id == entry.id }) else { return false }
+            shelf.entries.insert(entry, at: min(index, shelf.entries.count))
+            return true
+        }
+    }
+
 }
 
 // MARK: - Words

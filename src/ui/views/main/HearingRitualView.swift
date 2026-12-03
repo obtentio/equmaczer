@@ -13,6 +13,39 @@ struct HearingRitualView: View {
     @State private var ritual = HearingRitual()
     @Environment(\.dismiss) private var dismiss
 
+    private func tuneShelf(_ shelf: HearingRitual.Shelf) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if ritual.passes == 2 {
+                Text("Pass \(ritual.pass) of 2")
+                    .font(.eqT0)
+                    .foregroundStyle(Color.eqG60)
+            }
+            Text(shelf.label)
+                .font(.eqT3)
+                .foregroundStyle(Color.eqG95)
+            shelfSlider(for: shelf)
+            Text("Move it until this range sounds right, or leave it where it is — confirming is the step, adjusting is optional.")
+                .font(.eqT0)
+                .foregroundStyle(Color.eqG60)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Sounds right") { ritual.confirmShelf() }
+        }
+    }
+
+    private func stepButton(_ step: HearingRitual.Step) -> some View {
+        Button {
+            ritual.goTo(step)
+        } label: {
+            Text("\(step.rawValue) \(stepName(step))")
+                .font(.eqT1)
+                .foregroundStyle(ritual.step == step ? Color.eqG95 : Color.eqG60)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(ritual.step == step ? Color.eqG20 : Color.clear)
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             stepHeader
@@ -38,17 +71,7 @@ struct HearingRitualView: View {
     private var stepHeader: some View {
         HStack(spacing: 6) {
             ForEach(HearingRitual.Step.allCases, id: \.self) { step in
-                Button {
-                    ritual.goTo(step)
-                } label: {
-                    Text("\(step.rawValue) \(stepName(step))")
-                        .font(.eqT1)
-                        .foregroundStyle(ritual.step == step ? Color.eqG95 : Color.eqG60)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(ritual.step == step ? Color.eqG20 : Color.clear)
-                }
-                .buttonStyle(.plain)
+                stepButton(step)
             }
             Spacer()
         }
@@ -167,42 +190,29 @@ struct HearingRitualView: View {
                 Button("Turn it on") { controller.setEnabled(true) }
             }
         } else if let shelf = ritual.currentShelf {
-            VStack(alignment: .leading, spacing: 10) {
-                if ritual.passes == 2 {
-                    Text("Pass \(ritual.pass) of 2")
-                        .font(.eqT0)
-                        .foregroundStyle(Color.eqG60)
-                }
-                Text(shelf.label)
-                    .font(.eqT3)
-                    .foregroundStyle(Color.eqG95)
-                shelfSlider(for: shelf)
-                Text("Move it until this range sounds right, or leave it where it is — confirming is the step, adjusting is optional.")
-                    .font(.eqT0)
-                    .foregroundStyle(Color.eqG60)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Sounds right") { ritual.confirmShelf() }
-            }
+            tuneShelf(shelf)
+        }
+    }
+
+    private func shelfControl(for shelf: HearingRitual.Shelf) -> (Float, (Float) -> Void) {
+        switch shelf {
+        case .bothLow:
+            return (controller.state.leftLowDB, { controller.setLeftLow($0); controller.setRightLow($0) })
+        case .bothHigh:
+            return (controller.state.leftHighDB, { controller.setLeftHigh($0); controller.setRightHigh($0) })
+        case .leftLow:
+            return (controller.state.leftLowDB, { controller.setLeftLow($0) })
+        case .leftHigh:
+            return (controller.state.leftHighDB, { controller.setLeftHigh($0) })
+        case .rightLow:
+            return (controller.state.rightLowDB, { controller.setRightLow($0) })
+        case .rightHigh:
+            return (controller.state.rightHighDB, { controller.setRightHigh($0) })
         }
     }
 
     private func shelfSlider(for shelf: HearingRitual.Shelf) -> some View {
-        let (value, set): (Float, (Float) -> Void) = {
-            switch shelf {
-            case .bothLow:
-                return (controller.state.leftLowDB, { controller.setLeftLow($0); controller.setRightLow($0) })
-            case .bothHigh:
-                return (controller.state.leftHighDB, { controller.setLeftHigh($0); controller.setRightHigh($0) })
-            case .leftLow:
-                return (controller.state.leftLowDB, { controller.setLeftLow($0) })
-            case .leftHigh:
-                return (controller.state.leftHighDB, { controller.setLeftHigh($0) })
-            case .rightLow:
-                return (controller.state.rightLowDB, { controller.setRightLow($0) })
-            case .rightHigh:
-                return (controller.state.rightHighDB, { controller.setRightHigh($0) })
-            }
-        }()
+        let (value, set) = shelfControl(for: shelf)
         return HStack(spacing: 8) {
             Slider(
                 value: Binding(get: { value }, set: { set($0) }),

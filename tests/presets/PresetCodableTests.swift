@@ -5,46 +5,42 @@ final class PresetCodableTests: XCTestCase {
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
 
+    private func namedPreset(_ name: String) -> Preset {
+        Preset(metadata: PresetMetadata(name: name, isFactoryPreset: true), settings: PresetSettings())
+    }
+
+    private func roundTrip<Value: Codable>(_ value: Value) throws -> Value {
+        try decoder.decode(Value.self, from: encoder.encode(value))
+    }
+
+    private func assertBandEqual<A: CodableBandValues, B: CodableBandValues>(_ actual: A, _ expected: B,
+        file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.frequency, expected.frequency, file: file, line: line)
+        XCTAssertEqual(actual.q, expected.q, file: file, line: line)
+        XCTAssertEqual(actual.gain, expected.gain, file: file, line: line)
+        XCTAssertEqual(actual.filterType, expected.filterType, file: file, line: line)
+        XCTAssertEqual(actual.bypass, expected.bypass, file: file, line: line)
+    }
+
     // MARK: - EQBandConfiguration Tests
 
     func testEQBandConfiguration_roundTrip() throws {
-        let original = EQBandConfiguration(
-            frequency: 1000.0,
-            q: 1.41,
-            gain: 3.5,
-            filterType: .parametric,
-            bypass: false
-        )
+        let original = EQBandConfiguration(frequency: 1000.0, q: 1.41, gain: 3.5,
+            filterType: .parametric, bypass: false)
 
-        let data = try encoder.encode(original)
-        let decoded = try decoder.decode(EQBandConfiguration.self, from: data)
+        let decoded: EQBandConfiguration = try roundTrip(original)
 
-        XCTAssertEqual(decoded.frequency, original.frequency)
-        XCTAssertEqual(decoded.q, original.q)
-        XCTAssertEqual(decoded.gain, original.gain)
-        XCTAssertEqual(decoded.filterType, original.filterType)
-        XCTAssertEqual(decoded.bypass, original.bypass)
+        assertBandEqual(decoded, original)
     }
 
     func testEQBandConfiguration_allFilterTypes() throws {
         let filterTypes: [FilterType] = [
-            .parametric,
-            .lowPass,
-            .highPass,
-            .lowShelf,
-            .highShelf,
-            .bandPass,
-            .notch
+            .parametric, .lowPass, .highPass, .lowShelf, .highShelf, .bandPass, .notch
         ]
 
         for filterType in filterTypes {
-            let band = EQBandConfiguration(
-                frequency: 1000.0,
-                q: 1.0,
-                gain: 0,
-                filterType: filterType,
-                bypass: false
-            )
+            let band = EQBandConfiguration(frequency: 1000.0, q: 1.0, gain: 0,
+                filterType: filterType, bypass: false)
 
             let data = try encoder.encode(band)
             let decoded = try decoder.decode(EQBandConfiguration.self, from: data)
@@ -56,13 +52,8 @@ final class PresetCodableTests: XCTestCase {
     func testEQBandConfiguration_unknownFilterType() throws {
         // Simulate decoding with an unknown filter type raw value
         let json = """
-        {
-            "frequency": 1000.0,
-            "q": 1.0,
-            "gain": 0.0,
-            "filterType": 999,
-            "bypass": false
-        }
+        {"frequency": 1000.0, "q": 1.0, "gain": 0.0,
+         "filterType": 999, "bypass": false}
         """.data(using: .utf8)!
 
         let decoded = try decoder.decode(EQBandConfiguration.self, from: json)
@@ -95,34 +86,19 @@ final class PresetCodableTests: XCTestCase {
     // MARK: - PresetBand Tests
 
     func testPresetBand_roundTrip() throws {
-        let original = PresetBand(
-            frequency: 2000.0,
-            q: 1.0,
-            gain: -6.0,
-            filterType: .highShelf,
-            bypass: true
-        )
+        let original = PresetBand(frequency: 2000.0, q: 1.0, gain: -6.0,
+            filterType: .highShelf, bypass: true)
 
-        let data = try encoder.encode(original)
-        let decoded = try decoder.decode(PresetBand.self, from: data)
+        let decoded: PresetBand = try roundTrip(original)
 
-        XCTAssertEqual(decoded.frequency, original.frequency)
-        XCTAssertEqual(decoded.q, original.q)
-        XCTAssertEqual(decoded.gain, original.gain)
-        XCTAssertEqual(decoded.filterType, original.filterType)
-        XCTAssertEqual(decoded.bypass, original.bypass)
+        assertBandEqual(decoded, original)
     }
 
     func testPresetBand_unknownFilterType() throws {
         // v2 format: filterType as string (abbreviation), unknown types fall back to parametric
         let json = """
-        {
-            "frequency": 500.0,
-            "q": 0.5,
-            "gain": 2.0,
-            "filterType": "Unknown",
-            "bypass": false
-        }
+        {"frequency": 500.0, "q": 0.5, "gain": 2.0,
+         "filterType": "Unknown", "bypass": false}
         """.data(using: .utf8)!
 
         let decoded = try decoder.decode(PresetBand.self, from: json)
@@ -136,39 +112,21 @@ final class PresetCodableTests: XCTestCase {
     }
 
     func testPresetBand_conversionFromEQBandConfiguration() {
-        let eqBand = EQBandConfiguration(
-            frequency: 3000.0,
-            q: 0.8,
-            gain: 4.0,
-            filterType: .lowShelf,
-            bypass: true
-        )
+        let eqBand = EQBandConfiguration(frequency: 3000.0, q: 0.8, gain: 4.0,
+            filterType: .lowShelf, bypass: true)
 
         let presetBand = PresetBand(from: eqBand)
 
-        XCTAssertEqual(presetBand.frequency, eqBand.frequency)
-        XCTAssertEqual(presetBand.q, eqBand.q)
-        XCTAssertEqual(presetBand.gain, eqBand.gain)
-        XCTAssertEqual(presetBand.filterType, eqBand.filterType)
-        XCTAssertEqual(presetBand.bypass, eqBand.bypass)
+        assertBandEqual(presetBand, eqBand)
     }
 
     func testPresetBand_conversionToEQBandConfiguration() {
-        let presetBand = PresetBand(
-            frequency: 4000.0,
-            q: 1.2,
-            gain: -2.0,
-            filterType: .bandPass,
-            bypass: false
-        )
+        let presetBand = PresetBand(frequency: 4000.0, q: 1.2, gain: -2.0,
+            filterType: .bandPass, bypass: false)
 
         let eqBand = presetBand.toEQBandConfiguration()
 
-        XCTAssertEqual(eqBand.frequency, presetBand.frequency)
-        XCTAssertEqual(eqBand.q, presetBand.q)
-        XCTAssertEqual(eqBand.gain, presetBand.gain)
-        XCTAssertEqual(eqBand.filterType, presetBand.filterType)
-        XCTAssertEqual(eqBand.bypass, presetBand.bypass)
+        assertBandEqual(eqBand, presetBand)
     }
 
     // MARK: - PresetMetadata Tests
@@ -179,8 +137,7 @@ final class PresetCodableTests: XCTestCase {
 
         let original = PresetMetadata(name: "Test Preset", createdAt: createdAt, modifiedAt: modifiedAt, isFactoryPreset: true)
 
-        let data = try encoder.encode(original)
-        let decoded = try decoder.decode(PresetMetadata.self, from: data)
+        let decoded: PresetMetadata = try roundTrip(original)
 
         XCTAssertEqual(decoded.name, original.name)
         XCTAssertEqual(decoded.createdAt.timeIntervalSince1970, createdAt.timeIntervalSince1970, accuracy: 0.001)
@@ -204,11 +161,8 @@ final class PresetCodableTests: XCTestCase {
     func testPresetMetadata_decodesMissingFactoryFlag() throws {
         decoder.dateDecodingStrategy = .iso8601
         let json = """
-        {
-            "name": "Legacy",
-            "createdAt": "2023-11-11T00:00:00Z",
-            "modifiedAt": "2023-11-12T00:00:00Z"
-        }
+        {"name": "Legacy", "createdAt": "2023-11-11T00:00:00Z",
+         "modifiedAt": "2023-11-12T00:00:00Z"}
         """.data(using: .utf8)!
 
         let decoded = try decoder.decode(PresetMetadata.self, from: json)
@@ -227,15 +181,10 @@ final class PresetCodableTests: XCTestCase {
             PresetBand(frequency: 10000, q: 1.0, gain: -1.0, filterType: .highShelf, bypass: true)
         ]
 
-        let original = PresetSettings(
-            inputGain: -3.0,
-            outputGain: 1.5,
-            leftBands: leftBands,
-            rightBands: leftBands
-        )
+        let original = PresetSettings(inputGain: -3.0, outputGain: 1.5,
+                                      leftBands: leftBands, rightBands: leftBands)
 
-        let data = try encoder.encode(original)
-        let decoded = try decoder.decode(PresetSettings.self, from: data)
+        let decoded: PresetSettings = try roundTrip(original)
 
         // globalBypass is not encoded in v2 presets, defaults to false on decode
         XCTAssertFalse(decoded.globalBypass)
@@ -292,12 +241,8 @@ final class PresetCodableTests: XCTestCase {
             PresetBand(frequency: 12000, q: 0.83, gain: 2.0, filterType: .highShelf, bypass: false)
         ]
 
-        let settings = PresetSettings(
-            inputGain: -2.0,
-            outputGain: 1.0,
-            leftBands: leftBands,
-            rightBands: leftBands
-        )
+        let settings = PresetSettings(inputGain: -2.0, outputGain: 1.0,
+                                      leftBands: leftBands, rightBands: leftBands)
 
         let original = Preset(
             version: Preset.currentVersion,
@@ -305,8 +250,7 @@ final class PresetCodableTests: XCTestCase {
             settings: settings
         )
 
-        let data = try encoder.encode(original)
-        let decoded = try decoder.decode(Preset.self, from: data)
+        let decoded: Preset = try roundTrip(original)
 
         XCTAssertEqual(decoded.version, original.version)
         XCTAssertEqual(decoded.metadata.name, original.metadata.name)
@@ -340,28 +284,19 @@ final class PresetCodableTests: XCTestCase {
     }
 
     func testPreset_filename() {
-        let preset = Preset(
-            metadata: PresetMetadata(name: "My Preset", isFactoryPreset: true),
-            settings: PresetSettings()
-        )
+        let preset = namedPreset("My Preset")
 
         XCTAssertEqual(preset.filename, "My Preset.eqpreset")
     }
 
     func testPreset_filename_sanitizesSpecialCharacters() {
-        let preset = Preset(
-            metadata: PresetMetadata(name: "Test/Preset:Name", isFactoryPreset: true),
-            settings: PresetSettings()
-        )
+        let preset = namedPreset("Test/Preset:Name")
 
         XCTAssertEqual(preset.filename, "Test-Preset-Name.eqpreset")
     }
 
     func testPreset_id() {
-        let preset = Preset(
-            metadata: PresetMetadata(name: "Unique Name", isFactoryPreset: true),
-            settings: PresetSettings()
-        )
+        let preset = namedPreset("Unique Name")
 
         XCTAssertEqual(preset.id, "Unique Name")
     }
@@ -407,3 +342,14 @@ final class PresetCodableTests: XCTestCase {
         XCTAssertLessThanOrEqual(renamed.metadata.modifiedAt, afterRename)
     }
 }
+
+private protocol CodableBandValues {
+    var frequency: Float { get }
+    var q: Float { get }
+    var gain: Float { get }
+    var filterType: FilterType { get }
+    var bypass: Bool { get }
+}
+
+extension EQBandConfiguration: CodableBandValues {}
+extension PresetBand: CodableBandValues {}

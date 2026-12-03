@@ -27,6 +27,72 @@ struct EQBandSliderView: View {
     @State private var isHovered = false
     @State private var dragStartGain: Float? = nil
 
+    private func sliderThumb(height: CGFloat, offset thumbOffset: CGFloat) -> some View {
+        // The v2 thumb: a chalk bar, hollow when bypassed.
+        Rectangle()
+            .fill(band.bypass ? Color.eqG10 : Color.eqG95)
+            .overlay(
+                Rectangle()
+                    .strokeBorder(band.bypass ? Color.eqG60 : Color.clear, lineWidth: 1)
+            )
+            .frame(width: 14, height: 5)
+            .offset(y: thumbOffset)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { updateDrag($0, height: height) }
+                    .onEnded { _ in
+                        dragStartGain = nil
+                    }
+            )
+            .onTapGesture(count: 2) {
+                gain = 0
+            }
+    }
+
+    @ViewBuilder
+    private func sliderFill(height: CGFloat) -> some View {
+        // Fill from the bottom to the thumb; a bypassed band
+        // shows no fill at all.
+        let fillHeight = band.bypass ? 0 : CGFloat((gain - AudioConstants.minGain) / (AudioConstants.maxGain - AudioConstants.minGain)) * height
+        let fillOffset = height - fillHeight / 2
+
+        RoundedRectangle(cornerRadius: compact ? 0 : EQDesign.cornerControl)
+            .fill(fillColor)
+            .frame(width: 8, height: fillHeight)
+            .offset(y: fillOffset - height / 2)
+            .animation(.easeOut(duration: 0.08), value: gain)
+    }
+
+    private var compactDetailButton: some View {
+        Button { isShowingDetail = true; onSelect?() } label: {
+            Image(systemName: "gearshape").font(.system(size: 9)).padding(2).background(Color.eqG10)
+        }.buttonStyle(.plain)
+        .opacity(isHovered || isShowingDetail ? 1 : 0)
+        .accessibilityLabel("Edit band \(index + 1)")
+        .popover(isPresented: $isShowingDetail) {
+            EQBandDetailPopover(band: band, gainUpdate: commitGain,
+                frequencyUpdate: frequencyUpdate, qUpdate: qUpdate,
+                filterTypeUpdate: filterTypeUpdate, bypassUpdate: bypassUpdate,
+                onClose: { isShowingDetail = false }).frame(width: 240)
+        }
+    }
+
+    @ViewBuilder private var gainEditor: some View {
+        let editor = InlineEditableValue(
+            value: gain,
+            displayFormatter: { compact ? String(format: "%+.1f", $0) : ($0 >= 0 ? String(format: "+%.1f", $0) : String(format: "%.1f", $0)) },
+            inputFormatter: { String(format: "%.1f", $0) },
+            width: compact ? compactGainWidth : 56, alignment: .center,
+            onCommit: commitGain,
+            onNavigateLeft: compact ? nil : onNavigateLeft,
+            onNavigateRight: compact ? nil : onNavigateRight,
+            startEditing: compact ? false : startEditing,
+            onAdjust: AudioConstants.clampGain
+        )
+        if compact { editor.font(.eqT0).lineLimit(1).minimumScaleFactor(0.5) }
+        else { editor.font(.eqT2Medium) }
+    }
+
     var body: some View {
         VStack(spacing: compact ? 3 : 8) {
             if compact {
@@ -36,29 +102,7 @@ struct EQBandSliderView: View {
             }
             slider
                 .frame(maxHeight: .infinity)
-            if compact {
-                InlineEditableValue(value: gain,
-                    displayFormatter: { String(format: "%+.1f", $0) },
-                    inputFormatter: { String(format: "%.1f", $0) }, width: compactGainWidth, alignment: .center,
-                    onCommit: commitGain, onAdjust: AudioConstants.clampGain)
-                    .font(.eqT0).lineLimit(1).minimumScaleFactor(0.5)
-            } else {
-                InlineEditableValue(
-                    value: gain,
-                    displayFormatter: { $0 >= 0 ? String(format: "+%.1f", $0) : String(format: "%.1f", $0) },
-                    inputFormatter: { String(format: "%.1f", $0) },
-                    width: 56,
-                    alignment: .center,
-                    onCommit: { newGain in
-                        commitGain(newGain)
-                    },
-                    onNavigateLeft: onNavigateLeft,
-                    onNavigateRight: onNavigateRight,
-                    startEditing: startEditing,
-                    onAdjust: AudioConstants.clampGain
-                )
-                .font(.eqT2Medium)
-            }
+            gainEditor
         }
         .padding(.vertical, 6)
         .padding(.horizontal, compact ? 1 : 4)
@@ -88,6 +132,17 @@ struct EQBandSliderView: View {
         })
     }
 
+    private func updateDrag(_ value: DragGesture.Value, height: CGFloat) {
+        if dragStartGain == nil {
+            dragStartGain = gain
+        }
+        let translation = value.translation.height
+        let gainRange = AudioConstants.maxGain - AudioConstants.minGain
+        let gainDelta = Float(-translation / height * CGFloat(gainRange))
+        let newGain = (dragStartGain ?? 0) + gainDelta
+        gain = AudioConstants.clampGain(newGain)
+    }
+
     private func commitGain(_ value: Float) {
         let before = store.captureSoundState()
         gain = AudioConstants.clampGain(value)
@@ -102,17 +157,7 @@ struct EQBandSliderView: View {
                 Text(band.frequency >= 1000 ? String(format: "%.1fk", band.frequency / 1000) : String(format: "%.0f", band.frequency))
                     .lineLimit(1).minimumScaleFactor(0.4)
                     .overlay(alignment: .trailing) {
-                        Button { isShowingDetail = true; onSelect?() } label: {
-                            Image(systemName: "gearshape").font(.system(size: 9)).padding(2).background(Color.eqG10)
-                        }.buttonStyle(.plain)
-                        .opacity(isHovered || isShowingDetail ? 1 : 0)
-                        .accessibilityLabel("Edit band \(index + 1)")
-                        .popover(isPresented: $isShowingDetail) {
-                            EQBandDetailPopover(band: band, gainUpdate: commitGain,
-                                frequencyUpdate: frequencyUpdate, qUpdate: qUpdate,
-                                filterTypeUpdate: filterTypeUpdate, bypassUpdate: bypassUpdate,
-                                onClose: { isShowingDetail = false }).frame(width: 240)
-                        }
+                        compactDetailButton
                     }
             }
         }.font(.eqT0).frame(height: 16)
@@ -189,45 +234,9 @@ struct EQBandSliderView: View {
                         .offset(x: -15, y: (0.5 - CGFloat((Float(db) - AudioConstants.minGain) / (AudioConstants.maxGain - AudioConstants.minGain))) * height)
                 }
 
-                // Fill from the bottom to the thumb; a bypassed band
-                // shows no fill at all.
-                let fillHeight = band.bypass ? 0 : CGFloat((gain - AudioConstants.minGain) / (AudioConstants.maxGain - AudioConstants.minGain)) * height
-                let fillOffset = height - fillHeight / 2
+                sliderFill(height: height)
 
-                RoundedRectangle(cornerRadius: compact ? 0 : EQDesign.cornerControl)
-                    .fill(fillColor)
-                    .frame(width: 8, height: fillHeight)
-                    .offset(y: fillOffset - height / 2)
-                    .animation(.easeOut(duration: 0.08), value: gain)
-
-                // The v2 thumb: a chalk bar, hollow when bypassed.
-                Rectangle()
-                    .fill(band.bypass ? Color.eqG10 : Color.eqG95)
-                    .overlay(
-                        Rectangle()
-                            .strokeBorder(band.bypass ? Color.eqG60 : Color.clear, lineWidth: 1)
-                    )
-                    .frame(width: 14, height: 5)
-                    .offset(y: thumbOffset)
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                if dragStartGain == nil {
-                                    dragStartGain = gain
-                                }
-                                let translation = value.translation.height
-                                let gainRange = AudioConstants.maxGain - AudioConstants.minGain
-                                let gainDelta = Float(-translation / height * CGFloat(gainRange))
-                                let newGain = (dragStartGain ?? 0) + gainDelta
-                                gain = AudioConstants.clampGain(newGain)
-                            }
-                            .onEnded { _ in
-                                dragStartGain = nil
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        gain = 0
-                    }
+                sliderThumb(height: height, offset: thumbOffset)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .ignore)
@@ -304,105 +313,22 @@ struct EQBandDetailPopover: View {
                 .foregroundStyle(Color.eqG60)
 
             // Gain
-            HStack {
-                Text("Gain (dB)")
-                Spacer()
-                TextField("0.0", text: $gainText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 70)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focusedField, equals: .gain)
-                    .onSubmit {
-                        if let value = Float(gainText) {
-                            let clamped = AudioConstants.clampGain(value)
-                            gain = clamped
-                            gainText = String(format: "%.1f", clamped)
-                            gainUpdate(clamped)
-                        }
-                        focusedField = .frequency
-                    }
-                    .onKeyPress(.upArrow) {
-                        adjustGain(by: 0.1)
-                        return .handled
-                    }
-                    .onKeyPress(.downArrow) {
-                        adjustGain(by: -0.1)
-                        return .handled
-                    }
-            }
-
+            numericRow("Gain (dB)", placeholder: "0.0", text: $gainText, field: .gain,
+                       submit: submitGain, delta: 0.1, adjust: adjustGain)
             // Frequency
-            HStack {
-                Text("Frequency (Hz)")
-                Spacer()
-                TextField("1000", text: $frequencyText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 70)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focusedField, equals: .frequency)
-                    .onSubmit {
-                        if let value = Float(frequencyText) {
-                            let clamped = AudioConstants.clampFrequency(value)
-                            frequency = clamped
-                            frequencyText = String(format: "%.0f", clamped)
-                            frequencyUpdate(clamped)
-                        }
-                        focusedField = .bandwidth
-                    }
-                    .onKeyPress(.upArrow) {
-                        adjustFrequency(by: 10)
-                        return .handled
-                    }
-                    .onKeyPress(.downArrow) {
-                        adjustFrequency(by: -10)
-                        return .handled
-                    }
-            }
-
+            numericRow("Frequency (Hz)", placeholder: "1000", text: $frequencyText, field: .frequency,
+                       submit: submitFrequency, delta: 10, adjust: adjustFrequency)
             // Bandwidth / Q Factor
             // UI displays bandwidth or Q based on user preference, but model stores Q.
             // Conversion happens at the boundary.
-            HStack {
-                Text(bandwidthLabel)
-                Spacer()
-                TextField("1.0", text: $bandwidthText)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 70)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focusedField, equals: .bandwidth)
-                    .onSubmit {
-                        // parseInput returns the raw value in the mode's unit:
-                        // .octaves → bandwidth in octaves, .qFactor → Q factor
-                        if let inputValue = BandwidthConverter.parseInput(bandwidthText, mode: store.bandwidthDisplayMode) {
-                            let qValue: Float
-                            switch store.bandwidthDisplayMode {
-                            case .octaves:
-                                let clampedBandwidth = BandwidthConverter.clampBandwidth(inputValue)
-                                qValue = BandwidthConverter.bandwidthToQ(clampedBandwidth)
-                            case .qFactor:
-                                qValue = BandwidthConverter.clampQ(inputValue)
-                            }
-                            q = qValue
-                            bandwidthText = BandwidthConverter.formatForInput(q: qValue, mode: store.bandwidthDisplayMode)
-                            qUpdate(qValue)
-                        }
-                    }
-                    .onKeyPress(.upArrow) {
-                        adjustBandwidth(by: 0.01)
-                        return .handled
-                    }
-                    .onKeyPress(.downArrow) {
-                        adjustBandwidth(by: -0.01)
-                        return .handled
-                    }
-            }
-            .onAppear {
-                bandwidthText = BandwidthConverter.formatForInput(q: q, mode: store.bandwidthDisplayMode)
-            }
-            .onChange(of: store.bandwidthDisplayMode) { _, newMode in
-                bandwidthText = BandwidthConverter.formatForInput(q: q, mode: newMode)
-            }
-
+            numericRow(bandwidthLabel, placeholder: "1.0", text: $bandwidthText, field: .bandwidth,
+                       submit: submitBandwidth, delta: 0.01, adjust: adjustBandwidth)
+                .onAppear {
+                    bandwidthText = BandwidthConverter.formatForInput(q: q, mode: store.bandwidthDisplayMode)
+                }
+                .onChange(of: store.bandwidthDisplayMode) { _, newMode in
+                    bandwidthText = BandwidthConverter.formatForInput(q: q, mode: newMode)
+                }
             Divider()
 
             Picker("Filter Type", selection: $filterType) {
@@ -433,6 +359,47 @@ struct EQBandDetailPopover: View {
         }
     }
 
+    private func numericRow(_ label: String, placeholder: String, text: Binding<String>, field: Field,
+                            submit: @escaping () -> Void, delta: Float, adjust: @escaping (Float) -> Void) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 70)
+                .multilineTextAlignment(.trailing)
+                .focused($focusedField, equals: field)
+                .onSubmit(submit)
+                .onKeyPress(.upArrow) { adjust(delta); return .handled }
+                .onKeyPress(.downArrow) { adjust(-delta); return .handled }
+        }
+    }
+
+    private func submitGain() {
+        if let value = Float(gainText) {
+            setGain(value)
+        }
+        focusedField = .frequency
+    }
+
+    private func submitFrequency() {
+        if let value = Float(frequencyText) {
+            setFrequency(value)
+        }
+        focusedField = .bandwidth
+    }
+
+    private func submitBandwidth() {
+        // parseInput returns the raw value in the mode's unit:
+        // .octaves → bandwidth in octaves, .qFactor → Q factor
+        if let inputValue = BandwidthConverter.parseInput(bandwidthText, mode: store.bandwidthDisplayMode) {
+            let qValue = clampedQ(inputValue)
+            q = qValue
+            bandwidthText = BandwidthConverter.formatForInput(q: qValue, mode: store.bandwidthDisplayMode)
+            qUpdate(qValue)
+        }
+    }
+
     private var bandwidthLabel: String {
         switch store.bandwidthDisplayMode {
         case .octaves:
@@ -442,35 +409,42 @@ struct EQBandDetailPopover: View {
         }
     }
 
+    private func setGain(_ value: Float) {
+        let clamped = AudioConstants.clampGain(value)
+        gain = clamped
+        gainText = String(format: "%.1f", clamped)
+        gainUpdate(clamped)
+    }
+
     private func adjustGain(by delta: Float) {
         let current = Float(gainText) ?? gain
-        let newGain = AudioConstants.clampGain(current + delta)
-        gain = newGain
-        gainText = String(format: "%.1f", newGain)
-        gainUpdate(newGain)
+        setGain(current + delta)
+    }
+
+    private func setFrequency(_ value: Float) {
+        let clamped = AudioConstants.clampFrequency(value)
+        frequency = clamped
+        frequencyText = String(format: "%.0f", clamped)
+        frequencyUpdate(clamped)
     }
 
     private func adjustFrequency(by delta: Float) {
         let current = Float(frequencyText) ?? frequency
-        let newFreq = AudioConstants.clampFrequency(current + delta)
-        frequency = newFreq
-        frequencyText = String(format: "%.0f", newFreq)
-        frequencyUpdate(newFreq)
+        setFrequency(current + delta)
+    }
+
+    private func clampedQ(_ value: Float) -> Float {
+        switch store.bandwidthDisplayMode {
+        case .octaves: BandwidthConverter.bandwidthToQ(BandwidthConverter.clampBandwidth(value))
+        case .qFactor: BandwidthConverter.clampQ(value)
+        }
     }
 
     private func adjustBandwidth(by delta: Float) {
         guard let current = BandwidthConverter.parseInput(bandwidthText, mode: store.bandwidthDisplayMode) else { return }
         let newValue = current + delta
 
-        let qValue: Float
-        switch store.bandwidthDisplayMode {
-        case .octaves:
-            let clamped = BandwidthConverter.clampBandwidth(newValue)
-            qValue = BandwidthConverter.bandwidthToQ(clamped)
-        case .qFactor:
-            qValue = BandwidthConverter.clampQ(newValue)
-        }
-
+        let qValue = clampedQ(newValue)
         q = qValue
         bandwidthText = BandwidthConverter.formatForInput(q: qValue, mode: store.bandwidthDisplayMode)
         qUpdate(qValue)

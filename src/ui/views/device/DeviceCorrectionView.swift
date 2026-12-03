@@ -1,5 +1,6 @@
 // equmaczer — Copyright (C) 2026 obtentio. Licensed under the GNU GPL v3 (see LICENSE).
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Output device correction panel: loudness compensation, the current
 /// device's correction profile, and its preference trims.
@@ -220,38 +221,42 @@ struct DeviceCorrectionView: View {
         }
     }
 
-    private func importAutoEq() {
+    private func profileURL(types: [UTType], message: String) -> URL? {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "txt")!]
+        panel.allowedContentTypes = types
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.message = "Select an AutoEq parametric equaliser file"
+        panel.message = message
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return url
+    }
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    private func showPreviewWarnings(_ warnings: [String]) {
+        message = warnings.isEmpty ? "Previewing — nothing is saved yet." : warnings.joined(separator: " ")
+        messageIsError = false
+    }
+
+    private func showImportError(_ error: Error) {
+        message = error.localizedDescription
+        messageIsError = true
+    }
+
+    private func importAutoEq() {
+        guard let url = profileURL(types: [.init(filenameExtension: "txt")!], message: "Select an AutoEq parametric equaliser file") else { return }
         importAutoEq(url: url)
     }
 
     private func importAutoEq(url: URL) {
         do {
             let warnings = try controller.beginAutoEqPreview(url: url)
-            message = warnings.isEmpty
-                ? "Previewing — nothing is saved yet."
-                : warnings.joined(separator: " ")
-            messageIsError = false
+            showPreviewWarnings(warnings)
         } catch {
-            message = error.localizedDescription
-            messageIsError = true
+            showImportError(error)
         }
     }
 
     private func importOpra() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.init(filenameExtension: "jsonl")!, .json]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.message = "Select an OPRA database file (database_v1.jsonl)"
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = profileURL(types: [.init(filenameExtension: "jsonl")!, .json], message: "Select an OPRA database file (database_v1.jsonl)") else { return }
         importOpra(url: url)
     }
 
@@ -282,8 +287,7 @@ struct DeviceCorrectionView: View {
                 message = nil
                 showOpraPicker = true
             } catch {
-                message = error.localizedDescription
-                messageIsError = true
+                showImportError(error)
             }
         }
     }
@@ -318,10 +322,7 @@ struct DeviceCorrectionView: View {
             deviceName: controller.currentDeviceName ?? "Output Device"
         )
         let warnings = controller.beginPreview(result)
-        message = warnings.isEmpty
-            ? "Previewing — nothing is saved yet."
-            : warnings.joined(separator: " ")
-        messageIsError = false
+        showPreviewWarnings(warnings)
     }
 
     private func commitPreview() {
@@ -342,8 +343,7 @@ struct DeviceCorrectionView: View {
             message = "Current EQ saved as this device's correction."
             messageIsError = false
         } catch {
-            message = error.localizedDescription
-            messageIsError = true
+            showImportError(error)
         }
     }
 }

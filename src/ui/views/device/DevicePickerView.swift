@@ -33,115 +33,58 @@ struct DevicePickerView: View {
 }
 
 struct InputDevicePickerView: View {
-    enum Layout {
-        case horizontal
-        case vertical
-    }
-
+    enum Layout { case horizontal, vertical }
     @EnvironmentObject var store: EqumaczerStore
     var layout: Layout
-    
+
     /// View model for device selection.
-    private var viewModel: RoutingViewModel {
-        RoutingViewModel(store: store)
-    }
+    private var viewModel: RoutingViewModel { RoutingViewModel(store: store) }
 
     var body: some View {
-        switch layout {
-        case .horizontal:
-            horizontalLayout
-        case .vertical:
-            verticalLayout
-        }
-    }
-
-    private var horizontalLayout: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Input")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Picker("Input", selection: binding(for: $store.selectedInputDeviceID)) {
-                ForEach(viewModel.inputDevices) { device in
-                    Text(device.displayName).tag(device.uid)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 180)
-        }
-    }
-
-    private var verticalLayout: some View {
-        HStack {
-            Text("Input")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Menu {
-                Section {
-                    Text("Select Input")
-                }
-                Section {
-                    ForEach(viewModel.inputDevices) { device in
-                        Button {
-                            viewModel.selectInputDevice(device.uid)
-                        } label: {
-                            HStack {
-                                Text(device.displayName)
-                                if viewModel.selectedInputDeviceID == device.uid {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                Text(viewModel.inputDeviceName)
-            }
-        }
-    }
-
-    private func binding(for selection: Binding<String?>) -> Binding<String> {
-        Binding {
-            selection.wrappedValue ?? ""
-        } set: { value in
-            selection.wrappedValue = value.isEmpty ? nil : value
-        }
+        DeviceSelectionPicker(title: "Input", layout: layout == .horizontal ? .horizontal : .vertical,
+            devices: viewModel.inputDevices, deviceName: viewModel.inputDeviceName,
+            selection: $store.selectedInputDeviceID, selectedID: viewModel.selectedInputDeviceID,
+            onSelect: viewModel.selectInputDevice)
     }
 }
 
 struct OutputDevicePickerView: View {
-    enum Layout {
-        case horizontal
-        case vertical
-    }
-
+    enum Layout { case horizontal, vertical }
     @EnvironmentObject var store: EqumaczerStore
     var layout: Layout
-    
+
     /// View model for device selection.
-    private var viewModel: RoutingViewModel {
-        RoutingViewModel(store: store)
+    private var viewModel: RoutingViewModel { RoutingViewModel(store: store) }
+
+    var body: some View {
+        DeviceSelectionPicker(title: "Output", layout: layout == .horizontal ? .horizontal : .vertical,
+            devices: viewModel.outputDevices, deviceName: viewModel.outputDeviceName,
+            selection: $store.selectedOutputDeviceID, selectedID: viewModel.selectedOutputDeviceID,
+            onSelect: viewModel.selectOutputDevice)
     }
+}
+
+private struct DeviceSelectionPicker: View {
+    let title: String
+    let layout: DevicePickerLayout
+    let devices: [AudioDevice]
+    let deviceName: String
+    @Binding var selection: String?
+    let selectedID: String?
+    let onSelect: (String) -> Void
 
     var body: some View {
         switch layout {
-        case .horizontal:
-            horizontalLayout
-        case .vertical:
-            verticalLayout
+        case .horizontal: horizontalLayout
+        case .vertical: verticalLayout
         }
     }
 
     private var horizontalLayout: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Output")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Picker("Output", selection: binding(for: $store.selectedOutputDeviceID)) {
-                ForEach(viewModel.outputDevices) { device in
-                    Text(device.displayName).tag(device.uid)
-                }
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Picker(title, selection: selectionBinding) {
+                ForEach(devices) { device in Text(device.displayName).tag(device.uid) }
             }
             .labelsHidden()
             .frame(width: 180)
@@ -150,40 +93,30 @@ struct OutputDevicePickerView: View {
 
     private var verticalLayout: some View {
         HStack {
-            Text("Output")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
             Spacer()
             Menu {
+                Section { Text("Select \(title)") }
                 Section {
-                    Text("Select Output")
-                }
-                Section {
-                    ForEach(viewModel.outputDevices) { device in
-                        Button {
-                            viewModel.selectOutputDevice(device.uid)
-                        } label: {
-                            HStack {
-                                Text(device.displayName)
-                                if viewModel.selectedOutputDeviceID == device.uid {
-                                    Spacer()
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
+                    ForEach(devices) { device in
+                        Button { onSelect(device.uid) } label: { deviceLabel(device) }
                     }
                 }
-            } label: {
-                Text(viewModel.outputDeviceName)
+            } label: { Text(deviceName) }
+        }
+    }
+
+    private func deviceLabel(_ device: AudioDevice) -> some View {
+        HStack {
+            Text(device.displayName)
+            if selectedID == device.uid {
+                Spacer()
+                Image(systemName: "checkmark")
             }
         }
     }
 
-    private func binding(for selection: Binding<String?>) -> Binding<String> {
-        Binding {
-            selection.wrappedValue ?? ""
-        } set: { value in
-            selection.wrappedValue = value.isEmpty ? nil : value
-        }
+    private var selectionBinding: Binding<String> {
+        Binding { selection ?? "" } set: { selection = $0.isEmpty ? nil : $0 }
     }
 }

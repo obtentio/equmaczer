@@ -73,21 +73,19 @@ struct AppKeyMonitor: NSViewRepresentable {
 
         func install() {
             guard monitors.isEmpty else { return }
-            let down = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self else { return event }
-                let consumed = MainActor.assumeIsolated { self.handle(event, isDown: true) == nil }
-                return consumed ? nil : event
-            }
-            let up = NSEvent.addLocalMonitorForEvents(matching: .keyUp) { [weak self] event in
-                guard let self else { return event }
-                let consumed = MainActor.assumeIsolated { self.handle(event, isDown: false) == nil }
-                return consumed ? nil : event
-            }
-            monitors = [down, up].compactMap { $0 }
+            monitors = [monitor(.keyDown, isDown: true), monitor(.keyUp, isDown: false)].compactMap { $0 }
             for name in [NSApplication.didResignActiveNotification, NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification, NSMenu.didBeginTrackingNotification] {
                 observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.releaseHeldKeys() }
                 })
+            }
+        }
+
+        private func monitor(_ mask: NSEvent.EventTypeMask, isDown: Bool) -> Any? {
+            NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+                guard let self else { return event }
+                let consumed = MainActor.assumeIsolated { self.handle(event, isDown: isDown) == nil }
+                return consumed ? nil : event
             }
         }
 
@@ -149,25 +147,29 @@ struct CompareVeil: View {
     let compareKey: String
     let hold: Bool
 
+    private var banner: some View {
+        HStack(spacing: 8) {
+            Text("Comparing — flat")
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG95)
+            Text(hold ? "Release \(compareKey) to return" : "Press \(compareKey) to return")
+                .font(.eqT0)
+                .foregroundStyle(Color.eqG80)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: EQDesign.cornerControl, style: .continuous)
+                .fill(Color.eqG10)
+        )
+        .padding(.top, 10)
+    }
+
     var body: some View {
         ZStack {
             Color.eqG00.opacity(0.45)
             VStack {
-                HStack(spacing: 8) {
-                    Text("Comparing — flat")
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG95)
-                    Text(hold ? "Release \(compareKey) to return" : "Press \(compareKey) to return")
-                        .font(.eqT0)
-                        .foregroundStyle(Color.eqG80)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: EQDesign.cornerControl, style: .continuous)
-                        .fill(Color.eqG10)
-                )
-                .padding(.top, 10)
+                banner
                 Spacer()
             }
         }
@@ -197,6 +199,42 @@ struct BlendDial: View {
     let onApply: () -> Void
     let onCancel: () -> Void
 
+    private var blendSlider: some View {
+        HStack(spacing: 12) {
+            Text("Yours")
+                .font(.eqT0)
+                .foregroundStyle(Color.eqG60)
+            Slider(value: $blend, in: 0...1)
+            Text(presetName)
+                .font(.eqT0)
+                .foregroundStyle(Color.eqG60)
+                .lineLimit(1)
+            Text("\(Int((blend * 100).rounded()))%")
+                .font(.eqT3)
+                .foregroundStyle(Color.eqG95)
+                .frame(width: 52, alignment: .trailing)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
+            Button("Apply") { onApply() }
+                .buttonStyle(.plain)
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG00)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: EQDesign.cornerControl, style: .continuous)
+                        .fill(Color.eqG95)
+                )
+            Button("Cancel") { onCancel() }
+                .buttonStyle(.plain)
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG80)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Blend \(presetName)")
@@ -204,36 +242,8 @@ struct BlendDial: View {
                 .foregroundStyle(Color.eqG95)
             Text("Both channels. Filter types and bypass switch at 50%.")
                 .font(.eqT0).foregroundStyle(Color.eqG80)
-            HStack(spacing: 12) {
-                Text("Yours")
-                    .font(.eqT0)
-                    .foregroundStyle(Color.eqG60)
-                Slider(value: $blend, in: 0...1)
-                Text(presetName)
-                    .font(.eqT0)
-                    .foregroundStyle(Color.eqG60)
-                    .lineLimit(1)
-                Text("\(Int((blend * 100).rounded()))%")
-                    .font(.eqT3)
-                    .foregroundStyle(Color.eqG95)
-                    .frame(width: 52, alignment: .trailing)
-            }
-            HStack(spacing: 10) {
-                Button("Apply") { onApply() }
-                    .buttonStyle(.plain)
-                    .font(.eqT1)
-                    .foregroundStyle(Color.eqG00)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: EQDesign.cornerControl, style: .continuous)
-                            .fill(Color.eqG95)
-                    )
-                Button("Cancel") { onCancel() }
-                    .buttonStyle(.plain)
-                    .font(.eqT1)
-                    .foregroundStyle(Color.eqG80)
-            }
+            blendSlider
+            actions
         }
         .padding(16)
         .frame(width: 420)

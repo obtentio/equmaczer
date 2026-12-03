@@ -13,6 +13,69 @@ struct ClayStageView: View {
     @State private var dragFrequency: Float = 1000
     @State private var dragBaseline: SoundState?
 
+    private var strokeCanvas: some View {
+        Canvas { context, _ in
+            guard strokePoints.count > 1 else { return }
+            var path = Path()
+            path.move(to: strokePoints[0])
+            for point in strokePoints.dropFirst() { path.addLine(to: point) }
+            context.stroke(path, with: .color(.eqG95), lineWidth: 2)
+        }
+    }
+
+    private var curveDragLayer: some View {
+        GeometryReader { geo in
+            Color.clear.contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { value in
+                        updateCurveDrag(value, size: geo.size)
+                    }
+                    .onEnded { _ in
+                        if let baseline = dragBaseline { store.registerSoundUndo(label: "Shape curve", state: baseline) }
+                        dragBand = nil; dragBaseline = nil
+                    })
+                .accessibilityLabel("Drag the curve horizontally for frequency and vertically for gain; use Bands for precise values")
+        }
+    }
+
+    private func sketchHint(size: CGSize) -> some View {
+        Text("Draw the curve you want — release to fit bands")
+            .font(.eqT1)
+            .foregroundStyle(Color.eqG60)
+            .position(x: size.width / 2, y: 18)
+    }
+
+    @ViewBuilder
+    private func proposalSummary(_ proposal: SketchFitter.Proposal) -> some View {
+        if proposal.bands.isEmpty {
+            Text("That sketch is flat — no bands to add")
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG80)
+        } else {
+            Text("\(proposal.bands.count) band\(proposal.bands.count == 1 ? "" : "s") · fits within \(String(format: "%.1f", proposal.maxErrorDB)) dB")
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG80)
+            Button {
+                commitSketch(proposal)
+            } label: {
+                Text("Use bands").font(.eqT1).foregroundStyle(Color.eqG95)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func dbMark(_ db: Double, label: String, height: CGFloat) -> some View {
+        Text(label)
+            .font(.eqT0)
+            .foregroundStyle(db == 0 ? Color.eqG80 : Color.eqG60)
+            .frame(width: 40, alignment: .trailing)
+            .position(
+                x: 22,
+                y: CompositeCurveCanvas.plotInset
+                    + (0.5 - CGFloat(db) / 36) * (height - CompositeCurveCanvas.plotInset * 2)
+            )
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             HStack(spacing: 0) { dbRail; stage }
@@ -28,35 +91,7 @@ struct ClayStageView: View {
         ZStack {
             ResponsePlotView()
             if !sketchArmed {
-                GeometryReader { geo in
-                    Color.clear.contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 2)
-                            .onChanged { value in
-                                if dragBand == nil {
-                                    let t = max(0, min(1, (value.startLocation.x - 12) / max(1, geo.size.width - 24)))
-                                    let frequency = 20 * pow(1000, Double(t))
-                                    let bands = store.eqConfiguration.bands.prefix(store.bandCount)
-                                    dragBand = bands.indices.filter { !bands[$0].bypass }.min {
-                                        abs(log(Double(bands[$0].frequency) / frequency)) < abs(log(Double(bands[$1].frequency) / frequency))
-                                    }
-                                    if let index = dragBand {
-                                        dragGain = store.eqConfiguration.bands[index].gain
-                                        dragFrequency = store.eqConfiguration.bands[index].frequency
-                                        dragBaseline = store.captureSoundState()
-                                    }
-                                }
-                                if let index = dragBand {
-                                    let delta = Float(-value.translation.height / max(1, geo.size.height - 14) * 36)
-                                    let factor = pow(1000, Double(value.translation.width / max(1, geo.size.width - 24)))
-                                    store.updateBandShape(index: index, frequency: dragFrequency * Float(factor), gain: dragGain + delta)
-                                }
-                            }
-                            .onEnded { _ in
-                                if let baseline = dragBaseline { store.registerSoundUndo(label: "Shape curve", state: baseline) }
-                                dragBand = nil; dragBaseline = nil
-                            })
-                        .accessibilityLabel("Drag the curve horizontally for frequency and vertically for gain; use Bands for precise values")
-                }
+                curveDragLayer
             }
 
             if sketchArmed {
@@ -69,6 +104,27 @@ struct ClayStageView: View {
         }
     }
 
+    private func updateCurveDrag(_ value: DragGesture.Value, size: CGSize) {
+        if dragBand == nil {
+            let t = max(0, min(1, (value.startLocation.x - 12) / max(1, size.width - 24)))
+            let frequency = 20 * pow(1000, Double(t))
+            let bands = store.eqConfiguration.bands.prefix(store.bandCount)
+            dragBand = bands.indices.filter { !bands[$0].bypass }.min {
+                abs(log(Double(bands[$0].frequency) / frequency)) < abs(log(Double(bands[$1].frequency) / frequency))
+            }
+            if let index = dragBand {
+                dragGain = store.eqConfiguration.bands[index].gain
+                dragFrequency = store.eqConfiguration.bands[index].frequency
+                dragBaseline = store.captureSoundState()
+            }
+        }
+        if let index = dragBand {
+            let delta = Float(-value.translation.height / max(1, size.height - 14) * 36)
+            let factor = pow(1000, Double(value.translation.width / max(1, size.width - 24)))
+            store.updateBandShape(index: index, frequency: dragFrequency * Float(factor), gain: dragGain + delta)
+        }
+    }
+
     // MARK: - C1 sketch layer
 
     /// The drawing surface shown while sketching: the stroke in
@@ -78,32 +134,27 @@ struct ClayStageView: View {
     private var sketchLayer: some View {
         GeometryReader { geo in
             ZStack {
-                Canvas { context, _ in
-                    guard strokePoints.count > 1 else { return }
-                    var path = Path()
-                    path.move(to: strokePoints[0])
-                    for point in strokePoints.dropFirst() { path.addLine(to: point) }
-                    context.stroke(path, with: .color(.eqG95), lineWidth: 2)
-                }
+                strokeCanvas
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
-                                if let last = strokePoints.last,
-                                   hypot(value.location.x - last.x, value.location.y - last.y) < 2 { return }
-                                strokePoints.append(value.location)
+                                appendStroke(value.location)
                             }
                             .onEnded { _ in fitStroke(size: geo.size) }
                     )
                 if strokePoints.isEmpty {
-                    Text("Draw the curve you want — release to fit bands")
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG60)
-                        .position(x: geo.size.width / 2, y: 18)
+                    sketchHint(size: geo.size)
                 }
             }
         }
+    }
+
+    private func appendStroke(_ point: CGPoint) {
+        if let last = strokePoints.last,
+           hypot(point.x - last.x, point.y - last.y) < 2 { return }
+        strokePoints.append(point)
     }
 
     private func fitStroke(size: CGSize) {
@@ -129,21 +180,7 @@ struct ClayStageView: View {
         VStack {
             Spacer()
             HStack(spacing: 12) {
-                if proposal.bands.isEmpty {
-                    Text("That sketch is flat — no bands to add")
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG80)
-                } else {
-                    Text("\(proposal.bands.count) band\(proposal.bands.count == 1 ? "" : "s") · fits within \(String(format: "%.1f", proposal.maxErrorDB)) dB")
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG80)
-                    Button {
-                        commitSketch(proposal)
-                    } label: {
-                        Text("Use bands").font(.eqT1).foregroundStyle(Color.eqG95)
-                    }
-                    .buttonStyle(.plain)
-                }
+                proposalSummary(proposal)
                 Button {
                     sketchProposal = nil
                     strokePoints = []
@@ -182,15 +219,7 @@ struct ClayStageView: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 ForEach([(18.0, "+18"), (9.0, "+9"), (0.0, "0"), (-9.0, "−9"), (-18.0, "−18")], id: \.0) { db, label in
-                    Text(label)
-                        .font(.eqT0)
-                        .foregroundStyle(db == 0 ? Color.eqG80 : Color.eqG60)
-                        .frame(width: 40, alignment: .trailing)
-                        .position(
-                            x: 22,
-                            y: CompositeCurveCanvas.plotInset
-                                + (0.5 - CGFloat(db) / 36) * (geo.size.height - CompositeCurveCanvas.plotInset * 2)
-                        )
+                    dbMark(db, label: label, height: geo.size.height)
                 }
             }
         }

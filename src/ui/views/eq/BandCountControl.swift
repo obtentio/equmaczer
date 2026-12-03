@@ -13,12 +13,7 @@ struct BandCountControl: View {
             if isEditing {
                 editingCluster
             } else if menuOnly {
-                Menu("\(store.bandCount) bands ▾") {
-                    ForEach([10, 11, 16, 32, 48, 64], id: \.self) { count in
-                        Button("\(count) bands") { applyBandCount(count) }
-                    }
-                    Button("Custom…") { isEditing = true }
-                }.fixedSize()
+                countMenu
             } else {
                 segmentBar
             }
@@ -73,46 +68,63 @@ struct BandCountControl: View {
         HStack(spacing: 4) {
             StepperButton(symbol: "-", action: { adjustBands(by: -1) })
 
-            // Inline editable band count - matching gain control style
-            Group {
-                if isEditing {
-                    TextField("", text: $text)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 10, weight: .medium, design: .default))
-                        .frame(width: 54)
-                        .multilineTextAlignment(.center)
-                        .focused($isFocused)
-                        .onAppear {
-                            text = "\(store.bandCount)"
-                            DispatchQueue.main.async {
-                                isFocused = true
-                            }
-                        }
-                        .onSubmit(commit)
-                        .onChange(of: text) { _, newValue in
-                            let digitsOnly = newValue.filter { $0.isNumber }
-                            if digitsOnly != newValue {
-                                text = digitsOnly
-                            }
-                        }
-                        .onChange(of: isFocused) { _, focused in
-                            if !focused {
-                                commit()
-                            }
-                        }
-                } else {
-                    Text("\(store.bandCount)")
-                        .font(.system(size: 10, weight: .medium, design: .default))
-                        .frame(width: 54)
-                        .onTapGesture {
-                            text = "\(store.bandCount)"
-                            isEditing = true
-                        }
-                }
-            }
+            editableCount
 
             StepperButton(symbol: "+", action: { adjustBands(by: 1) })
         }
+    }
+
+    private var countMenu: some View {
+        Menu("\(store.bandCount) bands ▾") {
+            ForEach([10, 11, 16, 32, 48, 64], id: \.self) { count in
+                Button("\(count) bands") { applyBandCount(count) }
+            }
+            Button("Custom…") { isEditing = true }
+        }.fixedSize()
+    }
+
+    // Inline editable band count - matching gain control style
+    private var editableCount: some View {
+        Group {
+            if isEditing {
+                countField
+            } else {
+                Text("\(store.bandCount)")
+                    .font(.system(size: 10, weight: .medium, design: .default))
+                    .frame(width: 54)
+                    .onTapGesture {
+                        text = "\(store.bandCount)"
+                        isEditing = true
+                    }
+            }
+        }
+    }
+
+    private var countField: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .font(.system(size: 10, weight: .medium, design: .default))
+            .frame(width: 54)
+            .multilineTextAlignment(.center)
+            .focused($isFocused)
+            .onAppear(perform: focusCount)
+            .onSubmit(commit)
+            .onChange(of: text) { _, value in filterDigits(value) }
+            .onChange(of: isFocused) { _, focused in
+                if !focused {
+                    commit()
+                }
+            }
+    }
+
+    private func focusCount() {
+        text = "\(store.bandCount)"
+        DispatchQueue.main.async { isFocused = true }
+    }
+
+    private func filterDigits(_ value: String) {
+        let digitsOnly = value.filter { $0.isNumber }
+        if digitsOnly != value { text = digitsOnly }
     }
 
     private func adjustBands(by delta: Int) {

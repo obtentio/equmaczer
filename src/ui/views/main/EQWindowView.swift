@@ -40,42 +40,32 @@ struct EQWindowView: View {
     }
 
     /// View model for routing status.
-    private var routingViewModel: RoutingViewModel {
-        RoutingViewModel(store: store)
+    private var routingViewModel: RoutingViewModel { RoutingViewModel(store: store) }
+
+    private func clayColumn(size: CGSize) -> some View {
+        VStack(spacing: 8) {
+            clayHeader
+            RecordingControls(store: store, inline: true)
+            ClayStageView(sketchArmed: $sketchArmed)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .dropDestination(for: String.self) { names, _ in
+                    previewDroppedPreset(names)
+                }
+            PresetRowView(onSave: { showSaveSheet = true })
+            BandSlidersView()
+                .frame(height: min(220, max(120, (size.height + 38) * 0.24)))
+            receiptView
+        }
+        .padding(10)
+        .background(Color.eqG10)
     }
 
-    var body: some View {
-        ZStack {
+    private var windowContent: some View {
         GeometryReader { geometry in
             let narrow = geometry.size.width < 900
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
-                    VStack(spacing: 8) {
-                        clayHeader
-                        RecordingControls(store: store, inline: true)
-                        ClayStageView(sketchArmed: $sketchArmed)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .dropDestination(for: String.self) { names, _ in
-                                guard let name = names.first,
-                                      let preset = store.presetManager.preset(named: name) else { return false }
-                                blendBaseline = store.captureSoundState()
-                                blendPreset = preset
-                                blend = 0.5
-                                store.previewBlend(preset: preset, amount: blend, from: blendBaseline!)
-                                return true
-                            }
-                        PresetRowView(onSave: { showSaveSheet = true })
-                        BandSlidersView()
-                            .frame(height: min(220, max(120, (geometry.size.height + 38) * 0.24)))
-                        if let sceneReceipt = sceneEngine.receipt {
-                            HStack {
-                                Text(sceneReceipt.text)
-                                if sceneReceipt.canUndo { Button("Undo") { sceneEngine.undo() } }
-                            }.font(.eqT0)
-                        } else if let receipt { Text(receipt).font(.eqT0) }
-                    }
-                    .padding(10)
-                    .background(Color.eqG10)
+                    clayColumn(size: geometry.size)
                     if !narrow {
                         MeasureView(store: store, checkController: checkController, compact: false)
                             .frame(width: geometry.size.width >= 1300 ? 230 : 200)
@@ -87,23 +77,38 @@ struct EQWindowView: View {
                 if narrow { MeasureView(store: store, checkController: checkController, compact: true) }
             }.padding(6)
         }
-        if store.compareMode == .flat {
-            CompareVeil(compareKey: compareKey, hold: compareHold)
-        }
-        if panicActive {
-            PanicVeil()
-        }
-        if let preset = blendPreset {
-            ZStack {
-                Color.eqG00.opacity(0.45)
-                BlendDial(
-                    presetName: preset.metadata.name,
-                    blend: $blend,
-                    onApply: { applyCurrentBlend(preset) },
-                    onCancel: { cancelBlend() }
-                )
+    }
+
+    @ViewBuilder
+    private var receiptView: some View {
+        if let sceneReceipt = sceneEngine.receipt {
+            HStack {
+                Text(sceneReceipt.text)
+                if sceneReceipt.canUndo { Button("Undo") { sceneEngine.undo() } }
+            }.font(.eqT0)
+        } else if let receipt { Text(receipt).font(.eqT0) }
+    }
+
+    var body: some View {
+        ZStack {
+            windowContent
+            if store.compareMode == .flat {
+                CompareVeil(compareKey: compareKey, hold: compareHold)
             }
-        }
+            if panicActive {
+                PanicVeil()
+            }
+            if let preset = blendPreset {
+                ZStack {
+                    Color.eqG00.opacity(0.45)
+                    BlendDial(
+                        presetName: preset.metadata.name,
+                        blend: $blend,
+                        onApply: { applyCurrentBlend(preset) },
+                        onCancel: { cancelBlend() }
+                    )
+                }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard urls.count == 1, let url = urls.first,
@@ -165,27 +170,8 @@ struct EQWindowView: View {
                 panicKey: panicKey,
                 compareKey: compareKey,
                 compareHold: compareHold,
-                onPanic: { held in
-                    if held {
-                        if priorPanicBypass == nil { priorPanicBypass = store.isBypassed }
-                        store.isBypassed = true
-                    } else if let prior = priorPanicBypass {
-                        if store.isBypassed { store.isBypassed = prior }
-                        priorPanicBypass = nil
-                    }
-                    panicActive = held
-                },
-                onCompare: { held in
-                    if !compareHold {
-                        store.compareMode = store.compareMode == .flat ? .eq : .flat
-                    } else if held {
-                        if priorCompare == nil { priorCompare = store.compareMode }
-                        store.compareMode = .flat
-                    } else if let prior = priorCompare {
-                        if store.compareMode == .flat { store.compareMode = prior }
-                        priorCompare = nil
-                    }
-                }
+                onPanic: updatePanic,
+                onCompare: updateCompare
             )
         )
         .onAppear {
@@ -199,31 +185,13 @@ struct EQWindowView: View {
             store.meterStore.windowBecameHidden()
         }
         .sheet(isPresented: $showDriverSheet) {
-            DriverInstallationView(
-                onInstall: {
-                    store.handleDriverInstalled()
-                },
-                onQuit: {
-                    NSApplication.shared.terminate(nil)
-                }
-            )
-            .environmentObject(store)
-            .frame(minWidth: 500, minHeight: 400)
+            driverSheet { NSApplication.shared.terminate(nil) }
         }
         .onChange(of: needsDriverInstallation) { _, newValue in
             showDriverSheet = newValue
         }
         .sheet(isPresented: $showDriverUpdateSheet) {
-            DriverInstallationView(
-                onInstall: {
-                    store.handleDriverInstalled()
-                },
-                onQuit: {
-                    showDriverUpdateSheet = false
-                }
-            )
-            .environmentObject(store)
-            .frame(minWidth: 500, minHeight: 400)
+            driverSheet { showDriverUpdateSheet = false }
         }
         .onChange(of: needsDriverUpdate) { _, newValue in
             // The unified driver sheet handles updates in place; Settings
@@ -241,6 +209,47 @@ struct EQWindowView: View {
             SavePresetSheet()
                 .environmentObject(store)
         }
+    }
+
+    private func previewDroppedPreset(_ names: [String]) -> Bool {
+        guard let name = names.first,
+              let preset = store.presetManager.preset(named: name) else { return false }
+        blendBaseline = store.captureSoundState()
+        blendPreset = preset
+        blend = 0.5
+        store.previewBlend(preset: preset, amount: blend, from: blendBaseline!)
+        return true
+    }
+
+    private func updatePanic(_ held: Bool) {
+
+        if held {
+            if priorPanicBypass == nil { priorPanicBypass = store.isBypassed }
+            store.isBypassed = true
+        } else if let prior = priorPanicBypass {
+            if store.isBypassed { store.isBypassed = prior }
+            priorPanicBypass = nil
+        }
+        panicActive = held
+    }
+
+    private func updateCompare(_ held: Bool) {
+
+        if !compareHold {
+            store.compareMode = store.compareMode == .flat ? .eq : .flat
+        } else if held {
+            if priorCompare == nil { priorCompare = store.compareMode }
+            store.compareMode = .flat
+        } else if let prior = priorCompare {
+            if store.compareMode == .flat { store.compareMode = prior }
+            priorCompare = nil
+        }
+    }
+
+    private func driverSheet(onQuit: @escaping () -> Void) -> some View {
+        DriverInstallationView(onInstall: { store.handleDriverInstalled() }, onQuit: onQuit)
+            .environmentObject(store)
+            .frame(minWidth: 500, minHeight: 400)
     }
 
     private var clayHeader: some View {

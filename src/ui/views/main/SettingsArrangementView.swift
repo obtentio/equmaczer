@@ -122,6 +122,50 @@ struct SettingsArrangementView: View {
 struct ScenesTileView: View {
     @ObservedObject var sceneRules = SceneRuleStore.shared
 
+    private func ruleEditor(_ rule: Binding<SceneRule>) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Enabled", isOn: rule.enabled)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+
+            triggerPicker(rule)
+            if rule.wrappedValue.trigger == .hour {
+                Stepper("\(rule.wrappedValue.hour):00", value: rule.hour, in: 0...23)
+                    .font(.eqT2)
+            }
+            Text("→")
+                .foregroundStyle(Color.eqG60)
+            channelPicker(rule)
+            Button("Remove") {
+                sceneRules.removeRule(id: rule.wrappedValue.id)
+            }
+            .buttonStyle(.plain)
+            .font(.eqT1)
+            .foregroundStyle(Color.eqG60)
+        }
+        .padding(10)
+        .background(Color.eqG10)
+        .overlay(Rectangle().strokeBorder(Color.eqG20, lineWidth: 1))
+    }
+
+    private func triggerPicker(_ rule: Binding<SceneRule>) -> some View {
+        Picker("When", selection: rule.trigger) {
+            ForEach(SceneRule.Trigger.allCases) { trigger in
+                Text(trigger.title).tag(trigger)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func channelPicker(_ rule: Binding<SceneRule>) -> some View {
+        Picker("Channel", selection: rule.channel) {
+            ForEach(AudioChannel.allCases) { channel in
+                Text(channel.displayName).tag(channel)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Rules temporarily select a channel treatment. Calls release when their audio ends; scheduled rules release at the next hour. Device rules last until another rule or a manual channel choice.")
@@ -129,41 +173,7 @@ struct ScenesTileView: View {
                 .foregroundStyle(Color.eqG80)
             PagedList(items: Array(sceneRules.rules.indices), id: \.self, pageSize: 1) { index in
                 let rule = $sceneRules.rules[index]
-                VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Enabled", isOn: rule.enabled)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-
-                    Picker("When", selection: rule.trigger) {
-                        ForEach(SceneRule.Trigger.allCases) { trigger in
-                            Text(trigger.title).tag(trigger)
-                        }
-                    }
-
-                    .frame(maxWidth: .infinity)
-                    if rule.wrappedValue.trigger == .hour {
-                        Stepper("\(rule.wrappedValue.hour):00", value: rule.hour, in: 0...23)
-                            .font(.eqT2)
-                    }
-                    Text("→")
-                        .foregroundStyle(Color.eqG60)
-                    Picker("Channel", selection: rule.channel) {
-                        ForEach(AudioChannel.allCases) { channel in
-                            Text(channel.displayName).tag(channel)
-                        }
-                    }
-
-                    .frame(maxWidth: .infinity)
-                    Button("Remove") {
-                        sceneRules.removeRule(id: rule.wrappedValue.id)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.eqT1)
-                    .foregroundStyle(Color.eqG60)
-                }
-                .padding(10)
-                .background(Color.eqG10)
-                .overlay(Rectangle().strokeBorder(Color.eqG20, lineWidth: 1))
+                ruleEditor(rule)
             }
             Button("Add a rule") { sceneRules.addRule() }.disabled(sceneRules.rules.count >= 64)
                 .buttonStyle(.plain)
@@ -186,7 +196,7 @@ struct KeysTileView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            keyRow("Compare", detail: compareHold ? "Hold to hear the other side" : "Press to toggle sides") {
+            settingsTileRow("Compare", detail: compareHold ? "Hold to hear the other side" : "Press to toggle sides") {
                 HStack(spacing: 10) {
                     Toggle("Hold", isOn: $compareHold)
                         .toggleStyle(.switch)
@@ -195,10 +205,10 @@ struct KeysTileView: View {
                     KeyCaptureButton(key: Binding(get: { compareKey }, set: { if $0 != panicKey { compareKey = $0 } }))
                 }
             }
-            keyRow("Panic", detail: "Hold to bypass; release restores the prior state") {
+            settingsTileRow("Panic", detail: "Hold to bypass; release restores the prior state") {
                 KeyCaptureButton(key: Binding(get: { panicKey }, set: { if $0 != compareKey { panicKey = $0 } }))
             }
-            keyRow("Palette", detail: "Finds settings, presets and actions") {
+            settingsTileRow("Palette", detail: "Finds settings, presets and actions") {
                 Text("⌘K")
                     .font(.eqT3)
                     .foregroundStyle(Color.eqG80)
@@ -217,19 +227,6 @@ struct KeysTileView: View {
         .padding(4)
     }
 
-    private func keyRow<Control: View>(_ title: String, detail: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.eqT2).foregroundStyle(Color.eqG95)
-                Text(detail).font(.eqT0).foregroundStyle(Color.eqG60)
-            }
-            Spacer()
-            control()
-        }
-        .padding(10)
-        .background(Color.eqG10)
-        .overlay(Rectangle().strokeBorder(Color.eqG20, lineWidth: 1))
-    }
 }
 
 /// A button that captures the next letter or number key press as a
@@ -290,18 +287,22 @@ private struct KeyCaptureMonitor: NSViewRepresentable {
             KeyCaptureSession.isActive = true
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
-                if event.keyCode == 53 { // Escape cancels
-                    self.onKey?(nil)
-                    return nil
-                }
-                guard ShortcutPolicy.isUnmodified(event.modifierFlags) else { return event }
-                if let chars = event.charactersIgnoringModifiers?.uppercased(),
-                   let c = chars.first, c.isLetter || c.isNumber {
-                    self.onKey?(String(c))
-                    return nil
-                }
-                return event
+                return self.handle(event)
             }
+        }
+
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            if event.keyCode == 53 { // Escape cancels
+                self.onKey?(nil)
+                return nil
+            }
+            guard ShortcutPolicy.isUnmodified(event.modifierFlags) else { return event }
+            if let chars = event.charactersIgnoringModifiers?.uppercased(),
+               let c = chars.first, c.isLetter || c.isNumber {
+                self.onKey?(String(c))
+                return nil
+            }
+            return event
         }
 
         func remove() {
@@ -309,7 +310,6 @@ private struct KeyCaptureMonitor: NSViewRepresentable {
             monitor = nil
             KeyCaptureSession.isActive = false
         }
-
 
     }
 }
@@ -323,9 +323,45 @@ struct GeneralTileView: View {
     @State private var confirmResetAll = false
     @State private var transferNote: String?
 
+    private var updateControls: some View {
+        HStack(spacing: 10) {
+            if store.updateService.isChecking {
+                ProgressView().controlSize(.small).tint(Color.eqG60)
+            }
+            if let url = store.updateService.releaseURL {
+                Button("Download") { NSWorkspace.shared.open(url) }
+            }
+            Button("Check now") {
+                Task { await store.updateService.forceCheckForUpdates() }
+            }.disabled(store.updateService.isChecking)
+        }
+    }
+
+    @ViewBuilder
+    private var resetRulesControls: some View {
+        if confirmResetAll {
+            HStack(spacing: 10) {
+                Text("This cannot be undone").font(.eqT1).foregroundStyle(Color.eqG95)
+                Button("Reset") { resetEverything() }
+                    .buttonStyle(.plain)
+                    .font(.eqT1)
+                    .foregroundStyle(Color.eqG95)
+                Button("Keep") { confirmResetAll = false }
+                    .buttonStyle(.plain)
+                    .font(.eqT1)
+                    .foregroundStyle(Color.eqG80)
+            }
+        } else {
+            Button("Reset") { confirmResetAll = true }
+                .buttonStyle(.plain)
+                .font(.eqT1)
+                .foregroundStyle(Color.eqG60)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            row("Start at login", detail: "Opens with your Mac") {
+            settingsTileRow("Start at login", detail: "Opens with your Mac") {
                 Toggle("", isOn: $startAtLogin)
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -338,40 +374,30 @@ struct GeneralTileView: View {
                 Text(loginError).font(.eqT0).foregroundStyle(Color.eqG95)
             }
             TimelineView(.periodic(from: .now, by: 60)) { context in
-                row("Updates", detail: store.updateService.statusDetail(at: context.date)) {
-                    HStack(spacing: 10) {
-                        if store.updateService.isChecking {
-                            ProgressView().controlSize(.small).tint(Color.eqG60)
-                        }
-                        if let url = store.updateService.releaseURL {
-                            Button("Download") { NSWorkspace.shared.open(url) }
-                        }
-                        Button("Check now") {
-                            Task { await store.updateService.forceCheckForUpdates() }
-                        }.disabled(store.updateService.isChecking)
-                    }
+                settingsTileRow("Updates", detail: store.updateService.statusDetail(at: context.date)) {
+                    updateControls
                 }
             }
-            row("Check for updates automatically", detail: "Checks GitHub Releases once a day") {
+            settingsTileRow("Check for updates automatically", detail: "Checks GitHub Releases once a day") {
                 Toggle("", isOn: Binding(get: { store.updateService.automaticChecksEnabled }, set: {
                     store.updateService.automaticChecksEnabled = $0
                     store.persistence.save(store.currentSnapshot)
                 }))
                 .toggleStyle(.switch).controlSize(.small).labelsHidden()
             }
-            row("Loudness compensation", detail: "Balances bass and treble at lower listening volumes") {
+            settingsTileRow("Loudness compensation", detail: "Balances bass and treble at lower listening volumes") {
                 Toggle("", isOn: loudnessBinding)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
             }
-            row("Auto-preamp", detail: "Reserves headroom for the combined EQ boosts") {
+            settingsTileRow("Auto-preamp", detail: "Reserves headroom for the combined EQ boosts") {
                 Toggle("", isOn: autoPreampBinding)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .labelsHidden()
             }
-            row("EQ and routing", detail: transferNote ?? "Exports the current EQ and routing settings; excludes preset files, profiles, rules and keys") {
+            settingsTileRow("EQ and routing", detail: transferNote ?? "Exports the current EQ and routing settings; excludes preset files, profiles, rules and keys") {
                 HStack(spacing: 10) {
                     Button("Export") { exportSettings() }
                         .buttonStyle(.plain)
@@ -383,48 +409,17 @@ struct GeneralTileView: View {
                         .foregroundStyle(Color.eqG95)
                 }
             }
-            row("Reset General", detail: "Only the switches in this category") {
+            settingsTileRow("Reset General", detail: "Only the switches in this category") {
                 Button("Reset") { resetTile() }
                     .buttonStyle(.plain)
                     .font(.eqT1)
                     .foregroundStyle(Color.eqG60)
             }
-            row("Reset rules and keys", detail: "Clears scene rules and restores default keyboard bindings") {
-                if confirmResetAll {
-                    HStack(spacing: 10) {
-                        Text("This cannot be undone").font(.eqT1).foregroundStyle(Color.eqG95)
-                        Button("Reset") { resetEverything() }
-                            .buttonStyle(.plain)
-                            .font(.eqT1)
-                            .foregroundStyle(Color.eqG95)
-                        Button("Keep") { confirmResetAll = false }
-                            .buttonStyle(.plain)
-                            .font(.eqT1)
-                            .foregroundStyle(Color.eqG80)
-                    }
-                } else {
-                    Button("Reset") { confirmResetAll = true }
-                        .buttonStyle(.plain)
-                        .font(.eqT1)
-                        .foregroundStyle(Color.eqG60)
-                }
+            settingsTileRow("Reset rules and keys", detail: "Clears scene rules and restores default keyboard bindings") {
+                resetRulesControls
             }
         }
         .padding(4)
-    }
-
-    private func row<Control: View>(_ title: String, detail: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.eqT2).foregroundStyle(Color.eqG95)
-                Text(detail).font(.eqT0).foregroundStyle(Color.eqG60)
-            }
-            Spacer()
-            control()
-        }
-        .padding(10)
-        .background(Color.eqG10)
-        .overlay(Rectangle().strokeBorder(Color.eqG20, lineWidth: 1))
     }
 
     private var loudnessBinding: Binding<Bool> {
@@ -493,4 +488,19 @@ struct GeneralTileView: View {
         confirmResetAll = false
         transferNote = "Rules and keys reset"
     }
+}
+
+@MainActor
+private func settingsTileRow<Control: View>(_ title: String, detail: String, @ViewBuilder control: () -> Control) -> some View {
+    HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.eqT2).foregroundStyle(Color.eqG95)
+            Text(detail).font(.eqT0).foregroundStyle(Color.eqG60)
+        }
+        Spacer()
+        control()
+    }
+    .padding(10)
+    .background(Color.eqG10)
+    .overlay(Rectangle().strokeBorder(Color.eqG20, lineWidth: 1))
 }

@@ -21,76 +21,63 @@ struct InlineEditableValue: View {
     @FocusState private var isFocused: Bool
     @State private var keyMonitor: Any? = nil
 
+    private var editingField: some View {
+        TextField("", text: $text)
+            .textFieldStyle(.roundedBorder)
+            .font(.eqT0).monospacedDigit()
+            .frame(width: width)
+            .focused($isFocused)
+            .onAppear(perform: beginEditing)
+            .onSubmit(commit)
+            .onChange(of: isFocused) { _, focused in
+                if !focused {
+                    commit()
+                }
+            }
+            .onKeyPress(.tab) {
+                // Tab without Shift
+                if let onNavigateRight = onNavigateRight {
+                    commit()
+                    onNavigateRight()
+                    return .handled
+                }
+                return .ignored
+            }
+            .onKeyPress(.upArrow) {
+                adjustValue(by: delta)
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                adjustValue(by: -delta)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                commit()
+                return .handled
+            }
+    }
+
+    private var displayButton: some View {
+        Button(action: edit) {
+            Text(displayFormatter(value))
+                .font(.eqT0).monospacedDigit()
+                .frame(width: width, alignment: alignment)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Edit value: \(displayFormatter(value))")
+        .onChange(of: startEditing) { _, shouldStart in
+            if shouldStart {
+                edit()
+            }
+        }
+    }
+
     var body: some View {
         Group {
             if isEditing {
-                TextField("", text: $text)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.eqT0).monospacedDigit()
-                    .frame(width: width)
-                    .focused($isFocused)
-                    .onAppear {
-                        text = inputFormatter(value)
-                        DispatchQueue.main.async {
-                            isFocused = true
-                        }
-                        // Monitor for Shift+Tab
-                        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-                            if event.keyCode == 48 && event.modifierFlags.contains(.shift) {
-                                // Shift+Tab detected
-                                if isEditing, let onNavigateLeft = onNavigateLeft {
-                                    commit()
-                                    onNavigateLeft()
-                                }
-                                return nil // Consume the event
-                            }
-                            return event
-                        }
-                    }
-                    .onSubmit(commit)
-                    .onChange(of: isFocused) { _, focused in
-                        if !focused {
-                            commit()
-                        }
-                    }
-                    .onKeyPress(.tab) {
-                        // Tab without Shift
-                        if let onNavigateRight = onNavigateRight {
-                            commit()
-                            onNavigateRight()
-                            return .handled
-                        }
-                        return .ignored
-                    }
-                    .onKeyPress(.upArrow) {
-                        adjustValue(by: delta)
-                        return .handled
-                    }
-                    .onKeyPress(.downArrow) {
-                        adjustValue(by: -delta)
-                        return .handled
-                    }
-                    .onKeyPress(.escape) {
-                        commit()
-                        return .handled
-                    }
+                editingField
             } else {
-                Button {
-                    text = inputFormatter(value)
-                    isEditing = true
-                } label: {
-                    Text(displayFormatter(value))
-                        .font(.eqT0).monospacedDigit()
-                        .frame(width: width, alignment: alignment)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Edit value: \(displayFormatter(value))")
-                    .onChange(of: startEditing) { _, shouldStart in
-                        if shouldStart {
-                            text = inputFormatter(value)
-                            isEditing = true
-                        }
-                    }
+                displayButton
             }
         }
         .onDisappear {
@@ -102,6 +89,28 @@ struct InlineEditableValue: View {
                 text = inputFormatter(newValue)
             }
         }
+    }
+
+    private func edit() {
+        text = inputFormatter(value)
+        isEditing = true
+    }
+
+    private func beginEditing() {
+        text = inputFormatter(value)
+        DispatchQueue.main.async { isFocused = true }
+        // Monitor for Shift+Tab
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handleShiftTab)
+    }
+
+    private func handleShiftTab(_ event: NSEvent) -> NSEvent? {
+        guard event.keyCode == 48 && event.modifierFlags.contains(.shift) else { return event }
+        // Shift+Tab detected
+        if isEditing, let onNavigateLeft = onNavigateLeft {
+            commit()
+            onNavigateLeft()
+        }
+        return nil // Consume the event
     }
 
     private func commit() {
