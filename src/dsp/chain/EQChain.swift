@@ -5,7 +5,7 @@ import Foundation
 
 /// Chain of 64 second-order `Float64` TPT SVF filters for one audio channel.
 ///
-/// Pre-allocates `maxBandCount` filters and raw unmanaged staging buffers at `init`.
+/// Pre-allocates raw unmanaged staging buffers at `init`; filters grow on publication.
 /// Uses a bounded SPSC triple-buffer exchange (`ManagedAtomic<Int>`) so main-thread
 /// updates (`stageBandUpdate`, `stageFullUpdate`) and audio-thread consumption
 /// (`applyPendingUpdates`) are 100% lock-free, allocation-free, `free()`-free, and race-free.
@@ -19,6 +19,7 @@ final class EQChain {
 
     /// Pre-allocated `Float64` TPT SVF filters (one per band).
     private let filtersPtr: UnsafeMutablePointer<BiquadFilter>
+    private var allocatedBandCount = 0 // producer only; slots are initialised once, before publication
 
     /// Number of active bands in this chain (audio thread only).
     private var activeBandCount: Int = 0
@@ -31,6 +32,7 @@ final class EQChain {
 
     /// Pre-allocated contiguous `Float64` work buffer so multi-band cascades run
     /// in full 64-bit precision without intermediate `Float32` truncation.
+    private let workspace: EQWorkspace
     private let doubleBufferPtr: UnsafeMutablePointer<Double>
     private let doubleBufferCapacity: Int
 
@@ -66,12 +68,9 @@ final class EQChain {
     // MARK: - Initialization
 
     /// Creates a new EQ chain with pre-allocated raw buffers and TPT SVF filters.
-    init(maxFrameCount: UInt32) {
+    init(maxFrameCount: UInt32, workspace: EQWorkspace? = nil) {
         let count = Self.maxBandCount
-        filtersPtr = UnsafeMutablePointer<BiquadFilter>.allocate(capacity: count)
-        for i in 0..<count {
-            filtersPtr.advanced(by: i).initialize(to: BiquadFilter())
-        }
+        filtersPtr = .allocate(capacity: count)
 
         activeCoefficientsPtr = UnsafeMutablePointer<SVFCoefficients>.allocate(capacity: count)
         activeCoefficientsPtr.initialize(repeating: .identity, count: count)
@@ -95,14 +94,15 @@ final class EQChain {
         }
         // Process in <=4096-frame chunks (32 KB instead of 512 KB per chain);
         // the chunking loop in process() handles arbitrary frameCount.
-        doubleBufferCapacity = min(max(Int(maxFrameCount), 256), 4096)
-        doubleBufferPtr = UnsafeMutablePointer<Double>.allocate(capacity: doubleBufferCapacity)
-        doubleBufferPtr.initialize(repeating: 0.0, count: doubleBufferCapacity)
+        let workspace = workspace ?? EQWorkspace(maxFrameCount: maxFrameCount)
+        self.workspace = workspace
+        doubleBufferCapacity = workspace.capacity
+        doubleBufferPtr = workspace.samples
     }
 
     deinit {
         let count = Self.maxBandCount
-        filtersPtr.deinitialize(count: count)
+        filtersPtr.deinitialize(count: allocatedBandCount)
         filtersPtr.deallocate()
 
         activeCoefficientsPtr.deinitialize(count: count)
@@ -125,8 +125,6 @@ final class EQChain {
         }
         published.deinitialize(count: 3)
         published.deallocate()
-        doubleBufferPtr.deinitialize(count: doubleBufferCapacity)
-        doubleBufferPtr.deallocate()
     }
 
     // MARK: - Main Thread API
@@ -138,6 +136,7 @@ final class EQChain {
     /// integrator state and smoothly interpolates parameters per-sample.
     func stageBandUpdate(index: Int, coefficients: SVFCoefficients, bypass: Bool) {
         guard index >= 0 && index < Self.maxBandCount else { return }
+        prepareFilters(count: index + 1)
         pendingCoefficientsPtr[index] = coefficients
         pendingBypassFlagsPtr[index] = bypass
         publish()
@@ -149,6 +148,7 @@ final class EQChain {
             pendingBypassFlagsPtr[i] = i < bypassFlags.count ? bypassFlags[i] : false
         }
         let count = max(0, min(activeBandCount, Self.maxBandCount))
+        prepareFilters(count: count)
         // A full publication is also used for volume-driven correction recomposition.
         // Only a changed cascade topology needs fresh integrator state; parameter
         // edits use the same TPT smoother as single-band updates. The generation
@@ -157,6 +157,14 @@ final class EQChain {
         stagedCount = count
         stagedLayerBypass = layerBypass
         publish()
+    }
+
+    /// Producer only. New slots cannot be read until the acquired snapshot names
+    /// them. Existing slots never change ownership or move; destruction is off RT.
+    private func prepareFilters(count: Int) {
+        guard count > allocatedBandCount else { return }
+        for index in allocatedBandCount..<count { filtersPtr.advanced(by: index).initialize(to: BiquadFilter()) }
+        allocatedBandCount = count
     }
 
     func stageLayerBypass(_ bypass: Bool) {
@@ -183,7 +191,7 @@ final class EQChain {
         consumerFront = middle.exchange(consumerFront, ordering: .acquiringAndReleasing) & 3
         let front = published.advanced(by: consumerFront)
         let fullReset = front.pointee.resetGeneration != appliedResetGeneration
-        for i in 0..<Self.maxBandCount {
+        for i in 0..<front.pointee.count {
             bypassFlagsPtr[i] = front.pointee.bypass[i]
             let coefficient = front.pointee.coefficients[i]
             if fullReset || coefficient != activeCoefficientsPtr[i] {

@@ -41,6 +41,9 @@ final class ChannelController: ObservableObject {
     var onCallStageChanged: ((Bool) -> Void)?
     /// Told when the active channel really changes.
     var onActiveChannelChanged: ((AudioChannel) -> Void)?
+    /// The call-cliff observer shares the periodic poll and its owned snapshot.
+    /// Immediate user edits never count as another restore/dwell poll.
+    var onActivityPoll: (([String], Set<String>) -> Void)?
 
     /// Bundle IDs heard producing output with no assignment yet —
     /// the panel's ask-once list.
@@ -55,6 +58,7 @@ final class ChannelController: ObservableObject {
     private let eqConfiguration: EQConfiguration
     private let routingCoordinator: AudioRoutingCoordinator
     private let store: ChannelStore
+    private let activity: any ProcessActivityProviding
     private let logger = Logger(subsystem: "com.obtentio.equmaczer", category: "ChannelController")
 
     private var pollTask: Task<Void, Never>?
@@ -64,11 +68,13 @@ final class ChannelController: ObservableObject {
     init(
         eqConfiguration: EQConfiguration,
         routingCoordinator: AudioRoutingCoordinator,
-        store: ChannelStore = ChannelStore()
+        store: ChannelStore = ChannelStore(),
+        activity: any ProcessActivityProviding = ProcessActivityService()
     ) {
         self.eqConfiguration = eqConfiguration
         self.routingCoordinator = routingCoordinator
         self.store = store
+        self.activity = activity
         self.state = store.load()
     }
 
@@ -76,8 +82,10 @@ final class ChannelController: ObservableObject {
         refresh()
         pollTask?.cancel()
         pollTask = Task { [weak self] in
+            var first = true
             while !Task.isCancelled {
-                self?.pollOnce(immediate: false)
+                self?.pollOnce(immediate: false, notifyActivity: !first)
+                first = false
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
             }
         }
@@ -183,7 +191,7 @@ final class ChannelController: ObservableObject {
                 let preamp = min(preset?.settings.inputGain ?? 0, Float(HeadroomAnalyzer.recommendedAutoPreampDB(
                     svfCoefficients: coefficients, bypassFlags: flags, activeBandCount: bands.count,
                     sampleRate: stager.sampleRate)), 0)
-                for slot in mixer.slots where slot.channel == channel {
+                for slot in mixer.slots where slot.channel == channel && !slot.skipEQ && slot.treatsChannel {
                     slot.gainBits.store(AudioMath.dbToLinear(preamp).bitPattern, ordering: .relaxed)
                     for chain in [slot.leftEQ, slot.rightEQ] {
                         chain.stageFullUpdate(coefficients: coefficients, bypassFlags: flags,
@@ -250,7 +258,10 @@ final class ChannelController: ObservableObject {
 
     /// Resolve even idle live apps so pausing playback doesn't rebuild taps.
     func refreshTapAssignments() {
-        let outputProcesses = Self.runningProcesses(selector: kAudioProcessPropertyIsRunningOutput)
+        refreshTapAssignments(outputProcesses: activity.outputProcesses())
+    }
+
+    private func refreshTapAssignments(outputProcesses: [RunningAudioProcess]) {
         let running = Array(Set(outputProcesses.compactMap(\.bundleID))).sorted()
         if running != playingBundleIDs { playingBundleIDs = running }
         let volumes = appVolumesProvider()
@@ -275,9 +286,13 @@ final class ChannelController: ObservableObject {
 
     // MARK: - Activity
 
-    private func pollOnce(immediate: Bool) {
-        refreshTapAssignments()
-        let running = Self.runningOutputBundleIDs()
+    /// The periodic clock and deterministic callers use the same poll boundary.
+    func pollActivity() { pollOnce(immediate: false) }
+
+    private func pollOnce(immediate: Bool, notifyActivity: Bool = true) {
+        let outputProcesses = activity.outputProcesses()
+        refreshTapAssignments(outputProcesses: outputProcesses)
+        let running = Array(Set(outputProcesses.compactMap(\.bundleID)))
         var heard = Set<AudioChannel>()
         var unassigned: [String] = []
         for bundleID in running {
@@ -294,7 +309,10 @@ final class ChannelController: ObservableObject {
 
         let callActive = heard.contains(.calls)
         if callAppActive != callActive { callAppActive = callActive }
-        updateCallStage(running: running, heard: heard)
+        let inputRunning = heard.contains(.music) || (onActivityPoll != nil && state.callCliffSaveEnabled)
+            ? activity.inputBundleIDs() : []
+        updateCallStage(running: running, heard: heard, inputRunning: inputRunning)
+        if !immediate && notifyActivity { onActivityPoll?(running, inputRunning) }
 
         guard let winner = ChannelResolver.activeChannel(heard: heard, pinned: sceneOverride ?? state.pinned) else {
             // Nothing heard: the current treatment stays as it is.
@@ -327,10 +345,9 @@ final class ChannelController: ObservableObject {
     /// its mic live (input running). Output alone never makes a
     /// call the stage — a waiting room or a notification ding is
     /// not a conversation.
-    private func updateCallStage(running: [String], heard: Set<AudioChannel>) {
+    private func updateCallStage(running: [String], heard: Set<AudioChannel>, inputRunning: Set<String>) {
         var stage = false
         if heard.contains(.music) {
-            let inputRunning = Self.runningInputBundleIDs()
             for bundleID in running {
                 guard let channel = ChannelResolver.channel(
                     forBundleID: bundleID,
@@ -375,7 +392,7 @@ final class ChannelController: ObservableObject {
         Set(runningProcesses(selector: kAudioProcessPropertyIsRunningInput).compactMap(\.bundleID))
     }
 
-    nonisolated private static func runningProcesses(selector: AudioObjectPropertySelector) -> [RunningAudioProcess] {
+    nonisolated static func runningProcesses(selector: AudioObjectPropertySelector) -> [RunningAudioProcess] {
         let system = AudioObjectID(kAudioObjectSystemObject)
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,

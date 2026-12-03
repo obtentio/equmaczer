@@ -333,7 +333,9 @@ final class RenderPipeline: MeterProviding {
             channelCount: streamFormat.mChannelsPerFrame,
             maxFrameCount: maxFrameCount,
             ringBufferCapacity: ringBufferCapacity,
-            limiterCeilingDBTP: limiterCeilingDBTP
+            limiterCeilingDBTP: limiterCeilingDBTP,
+            captureMode: captureMode,
+            recordingEnabled: captureMode == .processTap && recordingConfiguration.enabled
         )
 
         context.recordingConfiguration = recordingConfiguration
@@ -485,7 +487,10 @@ final class RenderPipeline: MeterProviding {
             if channelTapAssignments.isEmpty {
                 tapResult = tap.start(outputDeviceID: configuredOutputDeviceID, context: context)
             } else {
-                let mixer = ChannelMixer(maxFrameCount: maxFrameCount, appAssignments: channelTapAssignments)
+                let channels = AudioChannel.allCases.filter { channel in
+                    channelTapAssignments.contains { $0.bundleID == nil && $0.channel == channel }
+                }
+                let mixer = ChannelMixer(maxFrameCount: maxFrameCount, appAssignments: channelTapAssignments, channels: channels)
                 tapResult = tap.startMixer(outputDeviceID: configuredOutputDeviceID, context: context,
                                            mixer: mixer, assignments: channelTapAssignments)
             }
@@ -623,6 +628,8 @@ final class RenderPipeline: MeterProviding {
     /// Drains loudness block energies from the render context's
     /// probes (display / pre-EQ / post-EQ). Control thread.
     /// Latest output spectrum bands (dBFS) for the stage display.
+    func setSpectrumDemand(_ enabled: Bool) { callbackContext?.setSpectrumDemand(enabled) }
+
     func spectrumBands() -> [Float] {
         callbackContext?.spectrumAnalyzer.computeBands() ?? []
     }

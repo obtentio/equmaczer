@@ -20,9 +20,9 @@ final class LoudnessMeter {
     /// gated programme has been measured.
     private(set) var bypassDeltaDB: Double?
 
-    private var displayBlocks: [Double] = []
-    private var preBlocks: [Double] = []
-    private var postBlocks: [Double] = []
+    private var displayBlocks = LoudnessHistory(capacity: maxBlocks)
+    private var preBlocks = LoudnessHistory(capacity: maxBlocks)
+    private var postBlocks = LoudnessHistory(capacity: maxBlocks)
 
     /// One hour of blocks at the 100 ms hop; older blocks drop off.
     private static let maxBlocks = 36_000
@@ -31,9 +31,9 @@ final class LoudnessMeter {
     private static let deltaMinimumPairs = 30
 
     func reset() {
-        displayBlocks = []
-        preBlocks = []
-        postBlocks = []
+        displayBlocks.removeAll()
+        preBlocks.removeAll()
+        postBlocks.removeAll()
         integratedLUFS = nil
         shortTermLUFS = nil
         momentaryLUFS = nil
@@ -51,8 +51,8 @@ final class LoudnessMeter {
     /// preamp itself. Display history is programme history and is
     /// kept — it measures what actually played.
     func restage(preampDeltaDB: Double, absoluteSeedDB: Double) {
-        preBlocks = []
-        postBlocks = []
+        preBlocks.removeAll()
+        postBlocks.removeAll()
         if let previous = bypassDeltaDB {
             bypassDeltaDB = min(12.0, max(-12.0, previous + preampDeltaDB))
         } else if absoluteSeedDB != 0 {
@@ -66,7 +66,6 @@ final class LoudnessMeter {
     func ingest(display: [Double], pre: [Double], post: [Double]) {
         if !display.isEmpty {
             displayBlocks.append(contentsOf: display)
-            trim(&displayBlocks)
             momentaryLUFS = Self.loudness(ofZ: displayBlocks.last ?? 0)
             shortTermLUFS = Self.loudness(ofZ: displayBlocks.suffix(30).reduce(0, +) / Double(min(30, displayBlocks.count)))
             integratedLUFS = Self.gatedIntegratedLUFS(blockZ: displayBlocks)
@@ -74,15 +73,7 @@ final class LoudnessMeter {
         if !pre.isEmpty || !post.isEmpty {
             preBlocks.append(contentsOf: pre)
             postBlocks.append(contentsOf: post)
-            trim(&preBlocks)
-            trim(&postBlocks)
             bypassDeltaDB = Self.pairedDeltaDB(pre: preBlocks, post: postBlocks) ?? bypassDeltaDB
-        }
-    }
-
-    private func trim(_ blocks: inout [Double]) {
-        if blocks.count > Self.maxBlocks {
-            blocks.removeFirst(blocks.count - Self.maxBlocks)
         }
     }
 
@@ -95,20 +86,32 @@ final class LoudnessMeter {
     }
 
     /// Two-pass gated integrated loudness over block energies.
-    static func gatedIntegratedLUFS(blockZ: [Double]) -> Double? {
-        let absoluteGated = blockZ.filter { (loudness(ofZ: $0) ?? -.infinity) > absoluteGateLUFS }
-        guard !absoluteGated.isEmpty else { return nil }
-        guard let ungated = loudness(ofZ: absoluteGated.reduce(0, +) / Double(absoluteGated.count)) else {
-            return nil
+    static func gatedIntegratedLUFS<Blocks: Collection>(blockZ: Blocks) -> Double? where Blocks.Element == Double {
+        var absoluteSum = 0.0
+        var absoluteCount = 0
+        for value in blockZ where (loudness(ofZ: value) ?? -.infinity) > absoluteGateLUFS {
+            absoluteSum += value
+            absoluteCount += 1
         }
+        guard absoluteCount > 0 else { return nil }
+        guard let ungated = loudness(ofZ: absoluteSum / Double(absoluteCount)) else { return nil }
         let relativeThreshold = ungated - 10.0
-        let gated = absoluteGated.filter { (loudness(ofZ: $0) ?? -.infinity) > relativeThreshold }
-        guard !gated.isEmpty else { return nil }
-        return loudness(ofZ: gated.reduce(0, +) / Double(gated.count))
+        var sum = 0.0
+        var count = 0
+        for value in blockZ {
+            let level = loudness(ofZ: value) ?? -.infinity
+            if level > absoluteGateLUFS && level > relativeThreshold {
+                sum += value
+                count += 1
+            }
+        }
+        guard count > 0 else { return nil }
+        return loudness(ofZ: sum / Double(count))
     }
 
     /// Loudness difference between paired pre/post block energies.
-    static func pairedDeltaDB(pre: [Double], post: [Double]) -> Double? {
+    static func pairedDeltaDB<Pre: RandomAccessCollection, Post: RandomAccessCollection>(pre: Pre, post: Post) -> Double?
+        where Pre.Element == Double, Post.Element == Double, Pre.Index == Int, Post.Index == Int {
         let pairCount = min(pre.count, post.count)
         var sumPre = 0.0
         var sumPost = 0.0

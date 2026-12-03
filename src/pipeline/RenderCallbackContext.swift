@@ -162,11 +162,20 @@ final class RenderCallbackContext: @unchecked Sendable {
             loudnessOutProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
         }
         loudnessDisplayProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
-        spectrumAnalyzer.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
+        if spectrumDemand.load(ordering: .relaxed) {
+            spectrumAnalyzer.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
+        }
     }
 
     /// Live output spectrum for the Zone D stage display.
     let spectrumAnalyzer = SpectrumAnalyzer()
+    private let spectrumDemand = ManagedAtomic<Bool>(false)
+
+    /// Control side only. Dose and Settings proof have independent demands.
+    func setSpectrumDemand(_ enabled: Bool) {
+        if enabled && !spectrumDemand.load(ordering: .relaxed) { spectrumAnalyzer.resetDisplay() }
+        spectrumDemand.store(enabled, ordering: .relaxed)
+    }
 
     /// Applies the loudness-match gain on the flat-compare path,
     /// ramped per callback like every other gain in this context.
@@ -461,9 +470,11 @@ final class RenderCallbackContext: @unchecked Sendable {
         channelCount: UInt32,
         maxFrameCount: UInt32,
         ringBufferCapacity: Int = AudioConstants.ringBufferCapacity,
-        limiterCeilingDBTP: Float = AudioConstants.limiterCeilingDBTP
+        limiterCeilingDBTP: Float = AudioConstants.limiterCeilingDBTP,
+        captureMode: CaptureMode = .halInput,
+        recordingEnabled: Bool = true
     ) {
-        self.recordingFeed = RecordingFeed(capacity: Int(maxFrameCount))
+        self.recordingFeed = RecordingFeed(capacity: recordingEnabled ? Int(maxFrameCount) : 0)
         self.inputHALUnit = inputHALUnit
         self.channelCount = channelCount
         self.maxFrameCount = maxFrameCount
@@ -472,12 +483,13 @@ final class RenderCallbackContext: @unchecked Sendable {
 
         // Create EQ chains (one per layer per channel)
         let layerCount = EQLayerConstants.maxLayerCount
-        self.leftEQChains = (0..<layerCount).map { _ in EQChain(maxFrameCount: maxFrameCount) }
-        self.rightEQChains = (0..<layerCount).map { _ in EQChain(maxFrameCount: maxFrameCount) }
+        let workspace = EQWorkspace(maxFrameCount: maxFrameCount)
+        self.leftEQChains = (0..<layerCount).map { _ in EQChain(maxFrameCount: maxFrameCount, workspace: workspace) }
+        self.rightEQChains = (0..<layerCount).map { _ in EQChain(maxFrameCount: maxFrameCount, workspace: workspace) }
 
         // Create ring buffers (one per channel)
         var rings: [AudioRingBuffer] = []
-        for _ in 0..<channelCount {
+        for _ in 0..<(captureMode == .halInput ? channelCount : 0) {
             rings.append(AudioRingBuffer(capacity: ringBufferCapacity))
         }
         self.ringBuffers = rings
@@ -493,7 +505,7 @@ final class RenderCallbackContext: @unchecked Sendable {
 
         // Pre-allocate one buffer per channel for output callback reads
         var outputBufs: [UnsafeMutablePointer<Float>] = []
-        for _ in 0..<channelCount {
+        for _ in 0..<(captureMode == .halInput ? channelCount : 0) {
             let buffer = UnsafeMutablePointer<Float>.allocate(capacity: framesPerBuffer)
             buffer.initialize(repeating: 0, count: framesPerBuffer)
             outputBufs.append(buffer)
@@ -509,8 +521,9 @@ final class RenderCallbackContext: @unchecked Sendable {
 
         // Default processing buffers to outputReadBuffers (HAL input / ring buffer mode).
         // Switched to inputBuffers when setDriverCapture() enables direct capture mode.
-        self.processingBuffers = outputReadBuffers
-        self.processingBufferPointers = outputBufferPointersPrecomputed
+        // Only HAL input crosses callbacks. Direct routes own no unused rings/read buffers.
+        self.processingBuffers = captureMode == .halInput ? outputReadBuffers : inputBuffers
+        self.processingBufferPointers = captureMode == .halInput ? outputBufferPointersPrecomputed : inputBufferPointers
 
         let silenceBits = Self.silenceDB.bitPattern
         self.inputMeterStorage = (0..<meterChannelCount).map { _ in ManagedAtomic<UInt32>(silenceBits) }

@@ -28,6 +28,11 @@ final class SpectrumAnalyzer {
     private var latestSamples = [Float](repeating: 0, count: fftSize)
     var droppedSampleCount: Int { droppedSamples.load(ordering: .relaxed) }
     private var sampleRate: Double = 48000
+    private var samples = [Float](repeating: 0, count: fftSize)
+    private var realPart = [Float](repeating: 0, count: fftSize / 2)
+    private var imagPart = [Float](repeating: 0, count: fftSize / 2)
+    private var magnitudes = [Float](repeating: 0, count: fftSize / 2)
+    private var bandBins: [ClosedRange<Int>?] = []
 
     private var smoothed: [Float]
     private let window: [Float]
@@ -46,6 +51,7 @@ final class SpectrumAnalyzer {
         window = hann
         windowSum = hann.reduce(0, +)
         fftSetup = vDSP_create_fftsetup(Self.log2Size, FFTRadix(kFFTRadix2))
+        configure(sampleRate: sampleRate)
     }
 
     deinit {
@@ -59,7 +65,20 @@ final class SpectrumAnalyzer {
     func configure(sampleRate: Double) {
         if sampleRate.isFinite && sampleRate > 0 {
             self.sampleRate = sampleRate
+            bandBins = (0..<Self.bandCount).map { band in
+                let low = 20.0 * pow(1000.0, Double(band) / Double(Self.bandCount))
+                let high = 20.0 * pow(1000.0, Double(band + 1) / Double(Self.bandCount))
+                return Self.bins(low: low, high: high, sampleRate: sampleRate)
+            }
         }
+    }
+
+    /// Control side only. Release queued data and reseed a newly visible display;
+    /// producer-owned indices/payload are never reset or overwritten here.
+    func resetDisplay() {
+        readCounter.store(writeCounter.load(ordering: .acquiring), ordering: .releasing)
+        for i in latestSamples.indices { latestSamples[i] = 0 }
+        for i in smoothed.indices { smoothed[i] = Self.floorDB }
     }
 
     /// Pure bin geometry, shared by the FFT fold and exhaustive rate validation.
@@ -115,13 +134,10 @@ final class SpectrumAnalyzer {
             }
             readCounter.store(total, ordering: .releasing)
         }
-        var samples = latestSamples
-        samples = vDSP.multiply(samples, window)
+        vDSP_vmul(latestSamples, 1, window, 1, &samples, 1, vDSP_Length(size))
 
         // Real FFT via split-complex packing.
         let half = size / 2
-        var realPart = [Float](repeating: 0, count: half)
-        var imagPart = [Float](repeating: 0, count: half)
         samples.withUnsafeBufferPointer { ptr in
             realPart.withUnsafeMutableBufferPointer { realPtr in
                 imagPart.withUnsafeMutableBufferPointer { imagPtr in
@@ -135,7 +151,6 @@ final class SpectrumAnalyzer {
         }
 
         // Magnitudes, scaled so a full-scale sine reads ~0 dB.
-        var magnitudes = [Float](repeating: 0, count: half)
         realPart.withUnsafeBufferPointer { realPtr in
             imagPart.withUnsafeBufferPointer { imagPtr in
                 var split = DSPSplitComplex(realp: UnsafeMutablePointer(mutating: realPtr.baseAddress!),
@@ -148,10 +163,8 @@ final class SpectrumAnalyzer {
         let scale = 1.0 / windowSum
 
         for band in 0..<Self.bandCount {
-            let low = 20.0 * pow(1000.0, Double(band) / Double(Self.bandCount))
-            let high = 20.0 * pow(1000.0, Double(band + 1) / Double(Self.bandCount))
             // Bands wholly above Nyquist have no bins; never construct an inverted range.
-            guard let bins = Self.bins(low: low, high: high, sampleRate: sampleRate) else {
+            guard let bins = bandBins[band] else {
                 smoothed[band] = Self.floorDB
                 continue
             }

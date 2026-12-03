@@ -7,6 +7,7 @@ private final class MeterPipeline: MeterProviding {
     let context = RenderCallbackContext(inputHALUnit: nil, channelCount: 2, maxFrameCount: 256)
     var visualDemand = false
     var proofDemand = false
+    var spectrumDemand = false
     var loudnessRestageCount: UInt64 { 0 }
     func setMetersEnabled(_ enabled: Bool) { visualDemand = enabled; context.setMetersEnabled(enabled) }
     func setProcessingProofMeterDemand(_ enabled: Bool) { proofDemand = enabled; context.setProcessingProofMeterDemand(enabled) }
@@ -14,6 +15,7 @@ private final class MeterPipeline: MeterProviding {
         let peak = context.meterSnapshot(), rms = context.rmsSnapshot()
         return LevelMeterSnapshot(inputDB: peak.input, outputDB: peak.output, inputRmsDB: rms.input, outputRmsDB: rms.output)
     }
+    func setSpectrumDemand(_ enabled: Bool) { spectrumDemand = enabled; context.setSpectrumDemand(enabled) }
     func spectrumBands() -> [Float] { [] }
     func limiterGainReductionDB() -> [Float] { [0, 0] }
     func drainLoudnessBlocks() -> (display: [Double], pre: [Double], post: [Double]) { ([], [], []) }
@@ -43,6 +45,7 @@ final class HiddenAnalysisDemandTests: XCTestCase {
         meters.setRenderPipeline(pipeline)
         defer { meters.setRenderPipeline(nil) }
         XCTAssertFalse(pipeline.visualDemand)
+        XCTAssertFalse(pipeline.spectrumDemand)
         render(pipeline.context, level: 0.01)
         let quiet = pipeline.context.consumeDoseRMSDB()!
         render(pipeline.context, level: 0.5)

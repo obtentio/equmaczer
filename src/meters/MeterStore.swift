@@ -11,6 +11,7 @@ protocol MeterProviding: AnyObject {
     func setMetersEnabled(_ enabled: Bool)
     func setProcessingProofMeterDemand(_ enabled: Bool)
     func currentMeters() -> LevelMeterSnapshot
+    func setSpectrumDemand(_ enabled: Bool)
     func spectrumBands() -> [Float]
     func limiterGainReductionDB() -> [Float]
     func drainLoudnessBlocks() -> (display: [Double], pre: [Double], post: [Double])
@@ -61,7 +62,7 @@ final class MeterStore: ObservableObject {
 
     /// Whether the spectrum display is enabled (wired by
     /// PipelineManager to the EQ configuration).
-    var spectrumEnabledProvider: (() -> Bool)?
+    var spectrumEnabledProvider: (() -> Bool)? { didSet { updateSpectrumDemand() } }
 
     /// Total auto-preamp cut currently in force (manual + correction
     /// layers), wired by PipelineManager to the EQ configuration.
@@ -171,6 +172,7 @@ final class MeterStore: ObservableObject {
     
     func setRenderPipeline(_ pipeline: (any MeterProviding)?) {
         self.renderPipeline?.setProcessingProofMeterDemand(false)
+        self.renderPipeline?.setSpectrumDemand(false)
         self.renderPipeline = pipeline
         pipeline?.setProcessingProofMeterDemand(processingProofDemand)
         // Propagate initial meters enabled state to the pipeline
@@ -285,7 +287,12 @@ final class MeterStore: ObservableObject {
         return max(Self.meterInterval, 1.0 / Double(max(1, screen?.maximumFramesPerSecond ?? 30)))
     }
 
+    private func updateSpectrumDemand() {
+        renderPipeline?.setSpectrumDemand(metersEnabled && displayVisible && mainWindowVisible && (spectrumEnabledProvider?() ?? false))
+    }
+
     @objc private func updateVisibility() {
+        updateSpectrumDemand()
         if meterTimer != nil, activeMeterInterval != displayInterval { stopMeterUpdates() }
         if displayVisible && metersEnabled && renderPipeline != nil { startMeterUpdates() }
         else if meterTimer != nil { stopMeterUpdates() }
@@ -302,6 +309,7 @@ final class MeterStore: ObservableObject {
                 self?.refreshMeterSnapshot()
             }
 
+        updateSpectrumDemand()
         // Enable audio thread meter calculations
         renderPipeline?.setMetersEnabled(true)
     }
@@ -313,6 +321,7 @@ final class MeterStore: ObservableObject {
         metersAtRest = false
         notifyAllObserversSilent()
 
+        renderPipeline?.setSpectrumDemand(false)
         // Disable audio thread meter calculations
         renderPipeline?.setMetersEnabled(false)
     }
@@ -359,6 +368,7 @@ final class MeterStore: ObservableObject {
 
         guard let pipeline = renderPipeline else { return }
 
+        updateSpectrumDemand()
         if mainWindowVisible, spectrumEnabledProvider?() ?? false {
             let bands = pipeline.spectrumBands()
             if bands != spectrumBands { spectrumBands = bands }

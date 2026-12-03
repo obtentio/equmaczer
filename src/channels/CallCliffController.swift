@@ -32,7 +32,6 @@ final class CallCliffController: ObservableObject {
     private let deviceManager: DeviceManager
     private let routingCoordinator: AudioRoutingCoordinator
     private let channelController: ChannelController
-    private var timer: Timer?
     private var switchedFrom: AudioDevice?
     private var switchedToUID: String?
     private var clearPolls = 0
@@ -49,9 +48,8 @@ final class CallCliffController: ObservableObject {
     }
 
     func start() {
-        timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.tick() }
+        channelController.onActivityPoll = { [weak self] output, input in
+            self?.tick(output: output, input: input)
         }
     }
 
@@ -90,13 +88,13 @@ final class CallCliffController: ObservableObject {
 
     // MARK: - Poll
 
-    private func tick() {
+    private func tick(output: [String], input: Set<String>) {
         guard channelController.state.callCliffSaveEnabled else {
             offer = nil
             cliffWithoutAlternative = false
             return
         }
-        let callLive = probeCallLive()
+        let callLive = probeCallLive(output: output, inputs: input)
         updateRestore(callLive: callLive)
         guard switchedFrom == nil else {
             // Already rescued; don't re-offer mid-call.
@@ -136,10 +134,9 @@ final class CallCliffController: ObservableObject {
     /// with its input running (the A8 probe pair, without A8's
     /// music-heard condition — auto-pause may already have
     /// silenced the music, and the cliff matters anyway).
-    private func probeCallLive() -> Bool {
-        let inputs = ChannelController.runningInputBundleIDs()
+    private func probeCallLive(output: [String], inputs: Set<String>) -> Bool {
         guard !inputs.isEmpty else { return false }
-        return ChannelController.runningOutputBundleIDs().contains { bundleID in
+        return output.contains { bundleID in
             inputs.contains(bundleID)
                 && ChannelResolver.channel(
                     forBundleID: bundleID,

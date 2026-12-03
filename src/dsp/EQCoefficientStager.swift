@@ -19,6 +19,8 @@ final class EQCoefficientStager {
     /// Current sample rate for coefficient calculations.
     /// Updated when pipeline starts or sample rate changes.
     private var currentSampleRate: Double = 48000.0
+    private let leftHeadroom = HeadroomAnalysisCache()
+    private let rightHeadroom = HeadroomAnalysisCache()
 
     /// The sample rate designs are currently made at.
     var sampleRate: Double { currentSampleRate }
@@ -236,7 +238,8 @@ final class EQCoefficientStager {
         if activeCount > 0 {
             let left = cascadeChannel(
                 for: eqConfiguration.leftState.userEQ.bands,
-                activeCount: activeCount
+                activeCount: activeCount,
+                cache: leftHeadroom
             )
             channels.append(left.data)
             recommended = left.recommended
@@ -244,7 +247,8 @@ final class EQCoefficientStager {
             if eqConfiguration.channelMode == .stereo {
                 let right = cascadeChannel(
                     for: eqConfiguration.rightState.userEQ.bands,
-                    activeCount: activeCount
+                    activeCount: activeCount,
+                    cache: rightHeadroom
                 )
                 channels.append(right.data)
                 recommended = min(recommended, right.recommended)
@@ -269,31 +273,22 @@ final class EQCoefficientStager {
     /// auto-preamp for the channel on its own.
     private func cascadeChannel(
         for bands: [EQBandConfiguration],
-        activeCount: Int
+        activeCount: Int,
+        cache: HeadroomAnalysisCache
     ) -> (data: EQConfiguration.CascadeLayerData.ChannelData, recommended: Double) {
         let coefficients = designedCoefficients(for: bands, count: activeCount)
         let bypassFlags = bands.prefix(coefficients.count).map(\.bypass)
         let candidateFrequencies = bands.prefix(coefficients.count).map { Double($0.frequency) }
-        let recommended = HeadroomAnalyzer.recommendedAutoPreampDB(
-            svfCoefficients: coefficients,
-            bypassFlags: bypassFlags,
-            activeBandCount: activeCount,
-            sampleRate: currentSampleRate,
-            candidateFrequencies: candidateFrequencies
-        )
-        let vector = HeadroomAnalyzer.compositeMagnitudeDBVector(
-            svfCoefficients: coefficients,
-            bypassFlags: bypassFlags,
-            activeBandCount: activeCount,
-            sampleRate: currentSampleRate
-        )
+        let analysis = cache.analyse(coefficients: coefficients, bypassFlags: bypassFlags,
+            activeBandCount: activeCount, sampleRate: currentSampleRate,
+            candidateFrequencies: candidateFrequencies)
         let data = EQConfiguration.CascadeLayerData.ChannelData(
             coefficients: coefficients,
             bypassFlags: bypassFlags,
             activeBandCount: activeCount,
             candidateFrequencies: candidateFrequencies,
-            magnitudeDB: vector
+            magnitudeDB: analysis.magnitudeDB
         )
-        return (data, recommended)
+        return (data, analysis.recommended)
     }
 }

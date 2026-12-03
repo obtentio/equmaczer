@@ -160,7 +160,7 @@ final class AppTapPlanTests: XCTestCase {
         let plan = AppTapPlan.assignments(processes: processes, channels: [:], volumes: volumes, excluded: [])
         XCTAssertEqual(plan.count, 16)
         let mixer = ChannelMixer(maxFrameCount: 64, appAssignments: plan)
-        XCTAssertEqual(mixer.slots.count, AudioChannel.allCases.count + 16)
+        XCTAssertEqual(mixer.slots.count, AudioChannel.allCases.count + plan.count)
         XCTAssertEqual(plan.compactMap(\.bundleID), Array(processes.keys.sorted().prefix(16)))
     }
     func testPersistenceRoundTripAndInvalidValuesDiscarded() {

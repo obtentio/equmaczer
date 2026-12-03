@@ -23,15 +23,16 @@ final class ChannelMixerSlot: @unchecked Sendable {
     private let transport: UnsafeMutablePointer<Float>
     private let frames: Int
 
-    init(channel: AudioChannel, maxFrameCount: UInt32, bundleID: String? = nil, skipEQ: Bool = false, treatsChannel: Bool = true) {
+    init(channel: AudioChannel, maxFrameCount: UInt32, bundleID: String? = nil, skipEQ: Bool = false, treatsChannel: Bool = true, workspace: EQWorkspace? = nil) {
         self.bundleID = bundleID
         self.skipEQ = skipEQ
         self.treatsChannel = treatsChannel
         self.channel = channel
         frames = Int(maxFrameCount)
         ringBuffer = AudioRingBuffer(capacity: max(Int(maxFrameCount) * 4, 2048))
-        leftEQ = EQChain(maxFrameCount: maxFrameCount)
-        rightEQ = EQChain(maxFrameCount: maxFrameCount)
+        let workspace = workspace ?? EQWorkspace(maxFrameCount: maxFrameCount)
+        leftEQ = EQChain(maxFrameCount: maxFrameCount, workspace: workspace)
+        rightEQ = EQChain(maxFrameCount: maxFrameCount, workspace: workspace)
         left = .allocate(capacity: frames)
         right = .allocate(capacity: frames)
         transport = .allocate(capacity: frames * 2)
@@ -115,17 +116,18 @@ final class ChannelMixer: @unchecked Sendable {
     private let left: UnsafeMutablePointer<Float>
     private let right: UnsafeMutablePointer<Float>
 
-    init(maxFrameCount: UInt32 = AudioConstants.maxFrameCount, appAssignments: [ChannelTapAssignment] = []) {
+    init(maxFrameCount: UInt32 = AudioConstants.maxFrameCount, appAssignments: [ChannelTapAssignment] = [],
+         channels: [AudioChannel] = AudioChannel.allCases) {
         precondition(maxFrameCount > 0)
         self.maxFrameCount = maxFrameCount
         let apps = Array(appAssignments.filter { $0.bundleID != nil }.prefix(Self.maximumAppSlots))
-        slots = AudioChannel.allCases.map { ChannelMixerSlot(channel: $0, maxFrameCount: maxFrameCount) }
-            + (0..<Self.maximumAppSlots).map { index in
-                let app = index < apps.count ? apps[index] : nil
-                // Unused placeholder slots never receive audio; avoid pre-faulting multi-MB rings for them.
-                let slotFrames: UInt32 = app != nil ? maxFrameCount : min(maxFrameCount, 64)
-                return ChannelMixerSlot(channel: app?.channel ?? .music, maxFrameCount: slotFrames,
-                    bundleID: app?.bundleID, skipEQ: app?.skipEQ ?? false, treatsChannel: app?.treatsChannel ?? true)
+        let workspace = EQWorkspace(maxFrameCount: maxFrameCount)
+        slots = AudioChannel.allCases.filter { channels.contains($0) }.map { ChannelMixerSlot(channel: $0, maxFrameCount: maxFrameCount, workspace: workspace) }
+            // Unused placeholder slots never receive audio; omit their banks and rings.
+            // Membership replacements are built by the control side before callbacks start.
+            + apps.map { app in
+                ChannelMixerSlot(channel: app.channel, maxFrameCount: maxFrameCount,
+                    bundleID: app.bundleID, skipEQ: app.skipEQ, treatsChannel: app.treatsChannel, workspace: workspace)
             }
         left = .allocate(capacity: Int(maxFrameCount))
         right = .allocate(capacity: Int(maxFrameCount))
@@ -138,7 +140,7 @@ final class ChannelMixer: @unchecked Sendable {
     /// Control side only. Slot ownership/storage never changes while running.
     func setActive(_ channels: Set<AudioChannel>) {
         var mask: UInt32 = 0
-        for index in slots.indices where index < AudioChannel.allCases.count && channels.contains(slots[index].channel) { mask |= 1 << index }
+        for index in slots.indices where slots[index].bundleID == nil && channels.contains(slots[index].channel) { mask |= 1 << index }
         activeMask.store(mask, ordering: .releasing)
     }
 
@@ -165,7 +167,7 @@ final class ChannelMixer: @unchecked Sendable {
 
     func slot(for channel: AudioChannel) -> ChannelMixerSlot {
         // Fixed four-element scan, also safe at callback boundaries.
-        slots.first { $0.channel == channel }!
+        slots.first { $0.bundleID == nil && $0.channel == channel }!
     }
 
     var failedChannels: Set<AudioChannel> {

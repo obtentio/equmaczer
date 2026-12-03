@@ -204,7 +204,7 @@ enum HeadroomAnalyzer {
     }
 
     @inline(__always)
-    private static func compositeMagnitudeSquared(
+    static func compositeMagnitudeSquared(
         _ coeffs: [BiquadCoefficients],
         sampleRate: Double,
         at frequency: Double

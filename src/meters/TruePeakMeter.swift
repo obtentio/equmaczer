@@ -295,11 +295,24 @@ final class TruePeakLimiter {
             targetGain = currentGain
             if currentGain > 0.99999 { currentGain = 1.0; targetGain = 1.0 }
         }
-        let prevMin = Float(bitPattern: minGainSinceReadAtomic.load(ordering: .relaxed))
-        if currentGain < prevMin {
-            minGainSinceReadAtomic.store(currentGain.bitPattern, ordering: .relaxed)
-        }
         return currentGain
+    }
+
+    /// One publication per completed block. The only competing writer is the
+    /// reader's exchange to unity: after a failed CAS the second expected value
+    /// is unity, so at most two attempts suffice. No reduction can be overwritten
+    /// by a racing reset, and the render thread never spins or waits.
+    private func publishMinimumGain(_ minimum: Float) {
+        guard minimum < 1 else { return }
+        let previous = minGainSinceReadAtomic.load(ordering: .relaxed)
+        let result = minGainSinceReadAtomic.compareExchange(
+            expected: previous,
+            desired: min(minimum, Float(bitPattern: previous)).bitPattern,
+            ordering: .relaxed)
+        if !result.exchanged {
+            _ = minGainSinceReadAtomic.compareExchange(
+                expected: Float(1).bitPattern, desired: minimum.bitPattern, ordering: .relaxed)
+        }
     }
 
     /// Processes `frameCount` samples in-place, guaranteeing True-Peak <= the ceiling.
@@ -307,6 +320,7 @@ final class TruePeakLimiter {
     func processInPlace(buffer: UnsafeMutablePointer<Float>, frameCount: Int) {
         let ceiling = ceilingLinear
         let len = lookaheadLength
+        var minimum: Float = 1
 
         for i in 0..<frameCount {
             let raw = buffer[i]
@@ -320,9 +334,12 @@ final class TruePeakLimiter {
             if writePos >= len { writePos = 0 }
 
             let requiredGain: Float = (tp.isFinite && tp > ceiling) ? (ceiling / tp) : 1.0
-            let out = delayedSample * stepGain(requiredGain: requiredGain)
+            let gain = stepGain(requiredGain: requiredGain)
+            minimum = min(minimum, gain)
+            let out = delayedSample * gain
             buffer[i] = out.isFinite ? out : 0.0
         }
+        publishMinimumGain(minimum)
     }
 
     /// Linked stereo processing: one gain trajectory (this limiter's
@@ -341,6 +358,7 @@ final class TruePeakLimiter {
         rightBuffer: UnsafeMutablePointer<Float>,
         frameCount: Int
     ) {
+        var minimum: Float = 1
         for i in 0..<frameCount {
             let rawLeft = leftBuffer[i]
             let rawRight = rightBuffer[i]
@@ -363,11 +381,13 @@ final class TruePeakLimiter {
             let leftRequired: Float = (leftTP.isFinite && leftTP > ceilingLinear) ? (ceilingLinear / leftTP) : 1.0
             let rightRequired: Float = (rightTP.isFinite && rightTP > other.ceilingLinear) ? (other.ceilingLinear / rightTP) : 1.0
             let gain = stepGain(requiredGain: min(leftRequired, rightRequired))
+            minimum = min(minimum, gain)
 
             let leftOut = leftDelayed * gain
             let rightOut = rightDelayed * gain
             leftBuffer[i] = leftOut.isFinite ? leftOut : 0.0
             rightBuffer[i] = rightOut.isFinite ? rightOut : 0.0
         }
+        publishMinimumGain(minimum)
     }
 }
