@@ -8,8 +8,13 @@ final class IdentityMigrationServiceTests: XCTestCase {
     private var suiteNames: [String] = []
 
     override func tearDown() {
+        let prefsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Preferences", isDirectory: true)
         for name in suiteNames {
             UserDefaults.standard.removePersistentDomain(forName: name)
+            CFPreferencesAppSynchronize(name as CFString)
+            let plistURL = prefsDir.appendingPathComponent("\(name).plist")
+            try? FileManager.default.removeItem(at: plistURL)
         }
         suiteNames = []
         super.tearDown()

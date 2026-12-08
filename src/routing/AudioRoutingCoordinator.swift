@@ -162,6 +162,11 @@ final class AudioRoutingCoordinator: ObservableObject {
     /// which bounds watchdog retries: Process Tap gets one rebuild,
     /// then every failed route is excluded so fallback can never loop.
     private var captureRetryState = CaptureRetryState()
+    /// Bounded one-shot wait for async HAL nominal sample-rate settle before falling back.
+    private var hasWaitedForDriverRate = false
+    private var driverRateWaitWorkItem: DispatchWorkItem?
+    private var driverRateWaitDeviceID: AudioDeviceID?
+    private var driverRateWaitListener: AudioObjectPropertyListenerBlock?
     /// Process Tap heard nothing this session (usually the capture permission).
     var processTapFailed: Bool { captureRetryState.failedCaptureModes.contains(.processTap) }
     private var captureModeOverride: CaptureMode?
@@ -317,9 +322,11 @@ final class AudioRoutingCoordinator: ObservableObject {
         // Fallback retries skip the reset — their failed set and
         // notice are the state that drives the retry.
         cancelLivenessMonitor()
+        cancelDriverRateWait()
         if !isCaptureFallbackRetry {
             captureRetryState = CaptureRetryState()
             captureFallbackNotice = nil
+            hasWaitedForDriverRate = false
         }
 
         // If pipeline is running, fade out before stopping to prevent audio pop.
@@ -737,15 +744,18 @@ final class AudioRoutingCoordinator: ObservableObject {
             startLivenessMonitor()
 
         case .configurationFailed(let error):
-            // Do not strand system output on a virtual device with no reader.
-            stopRouting()
-            routingStatus = .error("Configuration failed: \(error)")
-            logger.error("Pipeline configuration failed: \(error)")
+            handlePipelineFailure(
+                failedMode: resolvedCaptureMode,
+                error: error,
+                prefix: "Configuration failed"
+            )
 
         case .startFailed(let error):
-            stopRouting()
-            routingStatus = .error("Start failed: \(error)")
-            logger.error("Pipeline start failed: \(error)")
+            handlePipelineFailure(
+                failedMode: resolvedCaptureMode,
+                error: error,
+                prefix: "Start failed"
+            )
         }
     }
 
@@ -1324,6 +1334,88 @@ final class AudioRoutingCoordinator: ObservableObject {
             stopRouting()
         }
     }
+
+    private func handlePipelineFailure(failedMode: CaptureMode, error: String, prefix: String) {
+        let isRateMismatch = error.localizedCaseInsensitiveContains("sample rate")
+        if isRateMismatch, failedMode == .sharedMemory, !hasWaitedForDriverRate,
+           let driverID = driverAccess.deviceID {
+            hasWaitedForDriverRate = true
+            logger.warning("Driver rate not settled yet (\(error)); waiting up to 500 ms before fallback")
+            waitForDriverSampleRateSettle(deviceID: driverID)
+            return
+        }
+
+        let next = captureRetryState.handleStartFailure(
+            failedMode,
+            preference: captureMode,
+            isManualMode: routingMode.isManual,
+            supportsSharedMemory: driverAccess.hasSharedMemoryCapability(),
+            isSampleRateMismatch: isRateMismatch
+        )
+        captureFallbackNotice = captureRetryState.notice
+        if let next {
+            logger.warning("\(prefix) on \(failedMode.displayName) (\(error)); falling back to \(next.displayName)")
+            captureModeOverride = next
+            isCaptureFallbackRetry = true
+            bumpRouteGeneration()
+            reconfigureRouting()
+            isCaptureFallbackRetry = false
+        } else {
+            // Do not strand system output on a virtual device with no reader.
+            stopRouting()
+            routingStatus = .error("\(prefix): \(error)")
+            logger.error("Pipeline \(prefix.lowercased()): \(error)")
+        }
+    }
+
+    /// Waits up to 500 ms for the HAL driver's nominal sample-rate change to land,
+    /// then retries once if this route generation is still current.
+    private func waitForDriverSampleRateSettle(deviceID: AudioDeviceID) {
+        cancelDriverRateWait()
+        let generation = routeGeneration
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let finish: @MainActor () -> Void = { [weak self] in
+            guard let self, self.routeGeneration == generation else { return }
+            self.cancelDriverRateWait()
+            self.isCaptureFallbackRetry = true
+            self.reconfigureRouting()
+            self.isCaptureFallbackRetry = false
+        }
+
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            Task { @MainActor in finish() }
+        }
+        if AudioObjectAddPropertyListenerBlock(deviceID, &address, DispatchQueue.main, block) == noErr {
+            driverRateWaitDeviceID = deviceID
+            driverRateWaitListener = block
+        }
+
+        let timeout = DispatchWorkItem {
+            Task { @MainActor in finish() }
+        }
+        driverRateWaitWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timeout)
+    }
+
+    private func cancelDriverRateWait() {
+        driverRateWaitWorkItem?.cancel()
+        driverRateWaitWorkItem = nil
+        if let deviceID = driverRateWaitDeviceID, let block = driverRateWaitListener {
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioDevicePropertyNominalSampleRate,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(deviceID, &address, DispatchQueue.main, block)
+        }
+        driverRateWaitDeviceID = nil
+        driverRateWaitListener = nil
+    }
     
     // MARK: - Private Methods
 
@@ -1350,6 +1442,7 @@ final class AudioRoutingCoordinator: ObservableObject {
     }
 
     private func stopPipeline() {
+        cancelDriverRateWait()
         pipelineManager.stopPipeline()
 
         // Stop device alive monitors

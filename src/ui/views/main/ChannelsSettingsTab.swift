@@ -265,7 +265,6 @@ struct ChannelsSettingsTab: View {
 
     /// The apps responsible for a helper process's audio, via its process objects' PIDs.
     private static func owningApps(forBundleID bundleID: String) -> [NSRunningApplication] {
-        guard let responsible else { return [] }
         var seen = Set<pid_t>()
         let objects = ProcessObjectResolver.objectIDs(forBundleIDs: [bundleID])
         // Several apps share a helper id; name only the ones playing right now.
@@ -281,17 +280,11 @@ struct ChannelsSettingsTab: View {
                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
             var pid: pid_t = 0
             var size = UInt32(MemoryLayout<pid_t>.size)
-            guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &pid) == noErr else { return nil }
-            let owner = responsible(pid)
-            guard owner > 0, owner != pid, seen.insert(owner).inserted,
+            guard AudioObjectGetPropertyData(object, &address, 0, nil, &size, &pid) == noErr,
+                  let owner = ProcessObjectResolver.responsiblePID(for: pid),
+                  seen.insert(owner).inserted,
                   let app = NSRunningApplication(processIdentifier: owner), app.bundleURL != nil else { return nil }
             return app
         }
     }
-
-    // shortcut: private libsystem call (stable since 10.14, used by audio routers); nil if it ever disappears.
-    private static let responsible: (@convention(c) (pid_t) -> pid_t)? = {
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else { return nil }
-        return unsafeBitCast(symbol, to: (@convention(c) (pid_t) -> pid_t).self)
-    }()
 }

@@ -155,12 +155,9 @@ final class RenderCallbackContext: @unchecked Sendable {
         loudnessInProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
     }
 
-    /// Meters the final processing buffers: into the out probe when
-    /// the EQ ran (delta pair), and always into the display probe.
-    func measureLoudnessOut(frameCount: UInt32, normalProcessing: Bool? = nil) {
-        if normalProcessing ?? (processingMode == 1) {
-            loudnessOutProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
-        }
+    /// Meters the final processing buffers into the display probe.
+    /// The delta pair's post side is fed inside `processEQ`.
+    func measureLoudnessOut(frameCount: UInt32) {
         loudnessDisplayProbe.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
         if spectrumDemand.load(ordering: .relaxed) {
             spectrumAnalyzer.feed(buffers: processingBufferPointers, frameCount: Int(frameCount))
@@ -179,6 +176,7 @@ final class RenderCallbackContext: @unchecked Sendable {
 
     /// Applies the loudness-match gain on the flat-compare path,
     /// ramped per callback like every other gain in this context.
+    /// Callers follow it with `applyOutputGainAndLimiter`, as `processEQ` does.
     func applyBypassMatchGain(frameCount: UInt32) {
         applyGain(
             to: processingBuffers,
@@ -346,7 +344,7 @@ final class RenderCallbackContext: @unchecked Sendable {
 
     /// Starts the soft start ramp (called from main thread before pipeline starts).
     /// Sets output gain to 0 and configures a linear ramp to the target over the specified duration.
-    /// The audio thread's `applyOutputGainWithSoftStart()` handles the per-callback ramp.
+    /// The audio thread's `applyProcessingOutputGainWithSoftStart()` handles the per-callback ramp.
     /// - Parameters:
     ///   - sampleRate: Current audio sample rate in Hz.
     ///   - targetOutputGain: The linear output gain to ramp to.
@@ -686,21 +684,38 @@ final class RenderCallbackContext: @unchecked Sendable {
     /// fades in gradually from silence over the configured duration.
     /// After the ramp completes, normal per-callback gain ramping takes over.
     /// Gain decreases (target < current) are always applied instantly — only
-    /// gain increases are limited by the soft start.
-    @inline(__always)
-    func applyOutputGainWithSoftStart(
-        to bufferList: UnsafeMutablePointer<AudioBufferList>,
-        frameCount: UInt32
-    ) {
-        let target = nextOutputGainTarget(frameCount: frameCount)
-        applyGain(to: bufferList, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: target)
-    }
-
-    /// Applies output gain to the owned processing buffers, before limiting and analysis.
+    /// gain increases are limited by the soft start. Runs on the owned
+    /// processing buffers, before limiting and analysis.
     @inline(__always)
     func applyProcessingOutputGainWithSoftStart(frameCount: UInt32) {
         let target = nextOutputGainTarget(frameCount: frameCount)
         applyGain(to: processingBuffers, frameCount: frameCount, currentGain: &outputGainLinear, targetGain: target)
+    }
+
+    /// Output gain, then the true-peak ceiling. The EQ and flat-compare paths
+    /// share this tail so the limiter's colouration is never a blind-test tell.
+    @inline(__always)
+    func applyOutputGainAndLimiter(frameCount: UInt32) {
+        let count = Int(frameCount)
+        // All audible gain, including soft start, must precede protection.
+        applyProcessingOutputGainWithSoftStart(frameCount: frameCount)
+
+        // Ceiling limiting comes last, jointly: in Linked channel mode
+        // both channels share one gain trajectory; in Stereo mode each
+        // channel limits independently.
+        if channelCount > 1 && limiterLinked.load(ordering: .relaxed) {
+            outputTruePeakLimiters[0].processLinkedPairInPlace(
+                other: outputTruePeakLimiters[1],
+                leftBuffer: processingBuffers[0],
+                rightBuffer: processingBuffers[1],
+                frameCount: count
+            )
+        } else {
+            outputTruePeakLimiters[0].processInPlace(buffer: processingBuffers[0], frameCount: count)
+            if channelCount > 1 {
+                outputTruePeakLimiters[1].processInPlace(buffer: processingBuffers[1], frameCount: count)
+            }
+        }
     }
 
     @inline(__always)
@@ -857,29 +872,15 @@ final class RenderCallbackContext: @unchecked Sendable {
             }
         }
 
+        // The delta pair brackets the EQ alone: output gain, skipped apps and the
+        // limiter are applied identically on the flat path, so they stay out of it.
+        loudnessOutProbe.feed(buffers: processingBufferPointers, frameCount: count)
+
         if skipChannelLayer, channelCount > 1 {
             mixer?.addSkipped(left: processingBuffers[0], right: processingBuffers[1], frameCount: count)
         }
 
-        // All audible normal-mode gain, including soft start, must precede protection.
-        applyProcessingOutputGainWithSoftStart(frameCount: frameCount)
-
-        // Ceiling limiting comes last, jointly: in Linked channel mode
-        // both channels share one gain trajectory; in Stereo mode each
-        // channel limits independently.
-        if channelCount > 1 && limiterLinked.load(ordering: .relaxed) {
-            outputTruePeakLimiters[0].processLinkedPairInPlace(
-                other: outputTruePeakLimiters[1],
-                leftBuffer: processingBuffers[0],
-                rightBuffer: processingBuffers[1],
-                frameCount: count
-            )
-        } else {
-            outputTruePeakLimiters[0].processInPlace(buffer: processingBuffers[0], frameCount: count)
-            if channelCount > 1 {
-                outputTruePeakLimiters[1].processInPlace(buffer: processingBuffers[1], frameCount: count)
-            }
-        }
+        applyOutputGainAndLimiter(frameCount: frameCount)
     }
 
     /// Returns the latest per-channel meter snapshots in dBTP (True-Peak).

@@ -206,9 +206,11 @@ final class MeterStore: ObservableObject {
         let restageCount = pipeline.loudnessRestageCount
         let preampSum = preampSumProvider?() ?? 0
         if let lastRestageCount, restageCount != lastRestageCount {
+            // The preamps sit in the input gain, ahead of both probes; a
+            // preamp cut stands in for the band boost that caused it.
             loudnessMeter.restage(
-                preampDeltaDB: preampSum - lastPreampSumDB,
-                absoluteSeedDB: preampSum
+                preampDeltaDB: lastPreampSumDB - preampSum,
+                absoluteSeedDB: -preampSum
             )
         }
         lastRestageCount = restageCount
@@ -223,13 +225,20 @@ final class MeterStore: ObservableObject {
 
         let enabled = matchedBypassEnabledProvider?() ?? false
         if enabled, let delta = loudnessMeter.bypassDeltaDB {
-            let matchDB = min(12.0, max(-12.0, -delta))
+            let matchDB = Self.bypassMatchDB(forDelta: delta)
             if displayVisible, bypassMatchDB != matchDB { bypassMatchDB = matchDB }
             pipeline.setBypassMatchGain(linear: AudioMath.dbToLinear(Float(matchDB)))
         } else {
             if displayVisible, bypassMatchDB != nil { bypassMatchDB = nil }
             pipeline.setBypassMatchGain(linear: 1.0)
         }
+    }
+
+    /// Flat-compare gain (dB) that brings the pre-EQ signal to the
+    /// post-EQ loudness. `delta` is `post - pre`, so matching applies
+    /// `+delta`, clamped to ±12 dB.
+    nonisolated static func bypassMatchDB(forDelta delta: Double) -> Double {
+        min(12.0, max(-12.0, delta))
     }
     
     // MARK: - Processing proof (B2)

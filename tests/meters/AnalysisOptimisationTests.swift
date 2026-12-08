@@ -72,7 +72,10 @@ final class AnalysisOptimisationTests: XCTestCase {
             for pointer in context.inputSampleBuffers {
                 for index in 0..<800 { pointer[index] = Float(sin(Double(index + phase * 800) * 0.17)) * 0.1 }
             }
-            context.measureLoudnessOut(frameCount: 800, normalProcessing: normal)
+            if normal {
+                context.loudnessOutProbe.feed(buffers: context.inputSampleBuffers.map { UnsafePointer($0) }, frameCount: 800)
+            }
+            context.measureLoudnessOut(frameCount: 800)
         }
         for block in 0..<12 { feed(true, block) }
         XCTAssertEqual(context.loudnessOutProbe.drainBlocks(), context.loudnessDisplayProbe.drainBlocks())

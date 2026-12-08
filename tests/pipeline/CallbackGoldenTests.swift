@@ -87,32 +87,34 @@ final class CallbackGoldenTests: XCTestCase {
     }
 
     func testFullCallbackMatchesPreOptimisationGolden() throws {
+        // Mode 1 (normal) and mode 0 (bypass) hashes are unchanged; mode 2 (compare) and
+        // mode 3 (transitions including compare) reflect running the limiter on the flat path.
         let expected: [String] = [
             "cac43ccdfae3952fd7effe7a79ea1f1ef1fa31aab7322130607140c56866e5ba",
             "bd75976953f7194e43bc53330cbf2b0ede1bd4e946f19beb05203b79ab640e50",
-            "9313e430a1b6e0d6c1709db7c905fd48e3677ced0f571c939994d8ca614d9741",
-            "9313e430a1b6e0d6c1709db7c905fd48e3677ced0f571c939994d8ca614d9741",
+            "5bdabe695ab5e2fba562ea45d1f3469e46e8247e9ecae80074f99c93920685a2",
+            "58bf7b6d3c14849cb3ab432d1ecc334c088afd8d0af83b604c455d40cf31c6d8",
             "5540582491ff6d551c98fa702de457eb6e0d63349a0175b0993560682404380f",
             "5540582491ff6d551c98fa702de457eb6e0d63349a0175b0993560682404380f",
-            "ddf10644e9f8d6b53e0b5be8650af90f346327b1c966566e45cf8dfdd7ff4cab",
-            "cb773ad844e111c7799076ee172b3a656c09eae188608e924652eedd0a9695c5",
+            "8750b9cbb6fd3057660f47f7d79c3e135f8ad0faa57a22470cbdce2279df6f96",
+            "0a78be6b575ca8262546b9bcf3f632ffd43b282390cf16b5603c9b84fc62f493",
             "cac43ccdfae3952fd7effe7a79ea1f1ef1fa31aab7322130607140c56866e5ba",
             "bd75976953f7194e43bc53330cbf2b0ede1bd4e946f19beb05203b79ab640e50",
-            "9313e430a1b6e0d6c1709db7c905fd48e3677ced0f571c939994d8ca614d9741",
-            "9313e430a1b6e0d6c1709db7c905fd48e3677ced0f571c939994d8ca614d9741",
+            "5bdabe695ab5e2fba562ea45d1f3469e46e8247e9ecae80074f99c93920685a2",
+            "58bf7b6d3c14849cb3ab432d1ecc334c088afd8d0af83b604c455d40cf31c6d8",
             "5540582491ff6d551c98fa702de457eb6e0d63349a0175b0993560682404380f",
             "5540582491ff6d551c98fa702de457eb6e0d63349a0175b0993560682404380f",
-            "ddf10644e9f8d6b53e0b5be8650af90f346327b1c966566e45cf8dfdd7ff4cab",
-            "cb773ad844e111c7799076ee172b3a656c09eae188608e924652eedd0a9695c5",
+            "8750b9cbb6fd3057660f47f7d79c3e135f8ad0faa57a22470cbdce2279df6f96",
+            "0a78be6b575ca8262546b9bcf3f632ffd43b282390cf16b5603c9b84fc62f493",
             "980d5c522c8cea316146c4ba22e9bcb2a3ae7b1e15eab7778fc3e9d3ac1dd7f2",
             "980d5c522c8cea316146c4ba22e9bcb2a3ae7b1e15eab7778fc3e9d3ac1dd7f2",
-            "624e197c5a8e74328df400f1871f23663cfccf69e462c9405303534f71975c68",
-            "624e197c5a8e74328df400f1871f23663cfccf69e462c9405303534f71975c68",
+            "51129b329ca0b3924b69926acff0cfe7139b129f4ebbe0eea5d2a374d73416ee",
+            "51129b329ca0b3924b69926acff0cfe7139b129f4ebbe0eea5d2a374d73416ee",
             "f256571313275433ceb7ad376b090afe90462099d86dc68c155f6ea529ef6f2d",
             "f256571313275433ceb7ad376b090afe90462099d86dc68c155f6ea529ef6f2d",
-            "98274bdcdab065430fa60364c9392442e47f657087e7259a058a14cd0bf43774",
-            "98274bdcdab065430fa60364c9392442e47f657087e7259a058a14cd0bf43774"
-]
+            "617a3367b2e9417dce48a9736e1021e3b1ee6e41b9a4a4c5093f343dfeff2a53",
+            "617a3367b2e9417dce48a9736e1021e3b1ee6e41b9a4a4c5093f343dfeff2a53"
+        ]
         XCTAssertEqual(goldenHashes(), expected)
     }
 }

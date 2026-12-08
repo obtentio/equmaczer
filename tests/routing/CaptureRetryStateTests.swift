@@ -63,6 +63,38 @@ final class CaptureRetryStateTests: XCTestCase {
         XCTAssertEqual(state.notice, "No capture route produced audio — routing stopped.")
     }
 
+    func testDriverRateMismatchStartFailureFallsBackToProcessTap() {
+        var state = CaptureRetryState()
+        XCTAssertEqual(state.handleStartFailure(
+            .sharedMemory, preference: .sharedMemory,
+            isManualMode: false, supportsSharedMemory: true,
+            isSampleRateMismatch: true
+        ), .processTap)
+        XCTAssertEqual(state.failedCaptureModes, [.sharedMemory])
+        XCTAssertEqual(state.notice, "Shared Memory could not start — switched to Process Tap (CATap).")
+
+        // If Process Tap then also fails to start, fall through remaining candidates and stop cleanly.
+        XCTAssertEqual(state.handleStartFailure(
+            .processTap, preference: .sharedMemory,
+            isManualMode: false, supportsSharedMemory: true
+        ), .halInput)
+        XCTAssertNil(state.handleStartFailure(
+            .halInput, preference: .sharedMemory,
+            isManualMode: false, supportsSharedMemory: true
+        ))
+        XCTAssertEqual(state.notice, "No capture route could start — routing stopped.")
+    }
+
+    func testManualModeStartFailureDoesNotSwitchToProcessTap() {
+        var state = CaptureRetryState()
+        XCTAssertNil(state.handleStartFailure(
+            .halInput, preference: .sharedMemory,
+            isManualMode: true, supportsSharedMemory: true,
+            isSampleRateMismatch: true
+        ))
+        XCTAssertEqual(state.notice, "No capture route could start — routing stopped.")
+    }
+
     private func dead(
         _ mode: CaptureMode, state: inout CaptureRetryState, shared: Bool = true
     ) -> CaptureMode? {

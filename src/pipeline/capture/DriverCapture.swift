@@ -68,7 +68,7 @@ final class DriverCapture: @unchecked Sendable {
         // different-rate reader would reinterpret PCM and eventually lap/starve.
         let producerRate = sampleRateService.getActualSampleRate(deviceID: deviceID)
             ?? sampleRateService.getNominalSampleRate(deviceID: deviceID)
-        guard let producerRate, producerRate.isFinite, producerRate == sampleRate else {
+        guard let producerRate, producerRate.isFinite, abs(producerRate - sampleRate) <= 1.0 else {
             throw HALIOError.sampleRateMismatch(inputRate: producerRate ?? 0, outputRate: sampleRate)
         }
 

@@ -995,15 +995,9 @@ final class RenderPipeline: MeterProviding {
             context.processEQ(frameCount: safeFrames)
         } else if mode == 2 {
             context.applyBypassMatchGain(frameCount: safeFrames)
+            context.applyOutputGainAndLimiter(frameCount: safeFrames)
         }
-        // Apply output gain after EQ processing (skip in full bypass mode).
-        // Normal processing has already applied it before the limiter.
-        if mode != 0 {
-            if mode != 1 {
-                context.applyProcessingOutputGainWithSoftStart(frameCount: safeFrames)
-            }
-        }
-        context.measureLoudnessOut(frameCount: safeFrames, normalProcessing: mode == 1)
+        context.measureLoudnessOut(frameCount: safeFrames)
 
         // 3. Copy processed audio to output buffer list
         let outputBuffers = context.outputBufferPointers

@@ -442,14 +442,10 @@ final class ProcessTapCapture: @unchecked Sendable {
         if mode != 1 {
             mixer.addSkipped(left: context.inputSampleBuffers[0], right: context.inputSampleBuffers[1], frameCount: frames)
         }
+        // Normal mode ran this tail inside processEQ.
+        if mode == 2 { context.applyOutputGainAndLimiter(frameCount: UInt32(frames)) }
         let planarOutput = context.prepareInputBufferList(frameCount: UInt32(frames))
-        if mode != 0 {
-            // Normal mode already applied this gain before its limiter.
-            if mode != 1 {
-                context.applyOutputGainWithSoftStart(to: planarOutput, frameCount: UInt32(frames))
-            }
-        }
-        context.measureLoudnessOut(frameCount: UInt32(frames), normalProcessing: mode == 1)
+        context.measureLoudnessOut(frameCount: UInt32(frames))
         context.updateOutputMeters(from: planarOutput, frameCount: UInt32(frames))
         writeFinalOutput(context: context, input: input, output: output, frames: frames)
     }
@@ -510,15 +506,10 @@ final class ProcessTapCapture: @unchecked Sendable {
             context.processEQ(frameCount: UInt32(frames))
         } else if mode == 2 {
             context.applyBypassMatchGain(frameCount: UInt32(frames))
+            context.applyOutputGainAndLimiter(frameCount: UInt32(frames))
         }
         let planar = context.prepareInputBufferList(frameCount: UInt32(frames))
-        if mode != 0 {
-            // Normal mode already applied this gain before its limiter.
-            if mode != 1 {
-                context.applyOutputGainWithSoftStart(to: planar, frameCount: UInt32(frames))
-            }
-        }
-        context.measureLoudnessOut(frameCount: UInt32(frames), normalProcessing: mode == 1)
+        context.measureLoudnessOut(frameCount: UInt32(frames))
         context.updateOutputMeters(from: planar, frameCount: UInt32(frames))
         writeFinalOutput(context: context, input: input, output: output, frames: frames)
     }
