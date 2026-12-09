@@ -18,7 +18,6 @@ struct DeviceCorrectionView: View {
     @State private var messageIsError = false
     @State private var opraCatalog: OpraCatalog?
     @State private var showOpraPicker = false
-    @State private var showBlindTest = false
     @State private var importing = false
 
     var body: some View {
@@ -127,13 +126,8 @@ struct DeviceCorrectionView: View {
                 HStack(spacing: 8) {
                     Button("Import") { commitPreview() }
                     Button("Cancel") { cancelPreview() }
-                    Button("Hear blind") { showBlindTest = true }
-                        .help("Hear the preview and your current sound as A and B, labels hidden, and pick before you know which was which — the pick imports or cancels")
                 }
                 .font(.caption)
-                .sheet(isPresented: $showBlindTest) {
-                    BlindABView(store: store, correctionController: controller, mode: .correction)
-                }
             }
 
             if let message {

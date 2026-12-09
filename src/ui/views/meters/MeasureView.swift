@@ -6,7 +6,6 @@ struct MeasureView: View {
     @ObservedObject private var dose: DoseController
     let checkController: TranslationCheckController?
     let compact: Bool
-    @State private var showBlind = false
 
     init(store: EqumaczerStore, checkController: TranslationCheckController?, compact: Bool) {
         self.store = store
@@ -44,18 +43,10 @@ struct MeasureView: View {
         }
         .font(.eqT0).monospacedDigit()
         .padding(10).background(Color.eqG10)
-        .sheet(isPresented: $showBlind) { BlindABView(store: store, correctionController: store.correctionController, mode: .preset) }
     }
 
-    @ViewBuilder private var listenControls: some View {
-        if compact {
-            HStack(spacing: 6) { compare; check; blind }
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) { compare; check }
-                blind
-            }
-        }
+    private var listenControls: some View {
+        HStack(spacing: 6) { compare; check }
     }
     private var compare: some View {
         HStack(spacing: 4) {
@@ -77,7 +68,6 @@ struct MeasureView: View {
     @ViewBuilder private var check: some View {
         if let checkController { TranslationCheckMenu(store: store, controller: checkController) }
     }
-    private var blind: some View { Button("Blind test") { showBlind = true }.buttonStyle(.bordered).controlSize(.small) }
     private var peak: String { String(format: "%.1f", max(meters.peakReadoutsDB[2], meters.peakReadoutsDB[3])) }
     private var dosePercent: Int { Int(((dose.week.last?.fraction ?? 0) * 100).rounded()) }
     private func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "—" }
