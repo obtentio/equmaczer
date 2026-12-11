@@ -27,18 +27,22 @@ enum OutputDeviceSelection: Equatable {
         macDefault: String?,
         availableDevices: [AudioDevice]
     ) -> OutputDeviceSelection {
-        // If current selection exists and isn't the driver, preserve it
+        // Automatic mode follows macOS's current default output whenever it's a valid
+        // non-driver device, so a stale saved device (e.g. speakers) never hijacks headphones.
+        if let defaultUID = macDefault,
+           let device = availableDevices.first(where: { $0.uid == defaultUID }),
+           device.isValidForSelection {
+            return defaultUID == currentSelected
+                ? .preserveCurrent(defaultUID)
+                : .useMacDefault(defaultUID)
+        }
+
+        // Only when macOS default is the equmaczer driver itself (active driver route or
+        // crash recovery) or unavailable, preserve the current/saved selection if valid.
         if let current = currentSelected,
            let device = availableDevices.first(where: { $0.uid == current }),
            device.isValidForSelection {
             return .preserveCurrent(current)
-        }
-
-        // If macOS default exists and isn't the driver, use it
-        if let defaultUID = macDefault,
-           let device = availableDevices.first(where: { $0.uid == defaultUID }),
-           device.isValidForSelection {
-            return .useMacDefault(defaultUID)
         }
 
         // Otherwise need fallback

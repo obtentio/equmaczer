@@ -133,20 +133,35 @@ final class EqumaczerStoreTests: XCTestCase {
         XCTAssertEqual(result, .useMacDefault("airpods"))
     }
 
-    func testDetermineAutomaticOutputDevice_preservesCurrent_overMacDefault() {
+    func testDetermineAutomaticOutputDevice_prefersMacDefault_overStaleSavedSelection() {
         let devices = [
-            AudioDevice(id: 1, uid: "airpods", name: "AirPods Pro", transportType: 0),
-            AudioDevice(id: 2, uid: "builtin", name: "Built-in Speakers", transportType: 0),
+            AudioDevice(id: 1, uid: "headphones", name: "External Headphones", transportType: 0),
+            AudioDevice(id: 2, uid: "builtin", name: "MacBook Air Speakers", transportType: 0),
         ]
 
-        // Valid current selection should take precedence over mac default
+        // Saved speakers must not hijack headphones when macOS default is headphones
         let result = OutputDeviceSelection.determine(
-            currentSelected: "airpods",
-            macDefault: "builtin",
+            currentSelected: "builtin",
+            macDefault: "headphones",
             availableDevices: devices
         )
 
-        XCTAssertEqual(result, .preserveCurrent("airpods"))
+        XCTAssertEqual(result, .useMacDefault("headphones"))
+    }
+
+    func testDetermineAutomaticOutputDevice_preservesCurrent_whenMatchingMacDefault() {
+        let devices = [
+            AudioDevice(id: 1, uid: "headphones", name: "External Headphones", transportType: 0),
+            AudioDevice(id: 2, uid: "builtin", name: "MacBook Air Speakers", transportType: 0),
+        ]
+
+        let result = OutputDeviceSelection.determine(
+            currentSelected: "headphones",
+            macDefault: "headphones",
+            availableDevices: devices
+        )
+
+        XCTAssertEqual(result, .preserveCurrent("headphones"))
     }
 
     func testDetermineAutomaticOutputDevice_noCurrent_noMacDefault_needsFallback() {
