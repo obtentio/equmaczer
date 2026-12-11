@@ -123,7 +123,7 @@ Dose depends on an assumed full-scale level. Your headphones and volume change t
 
 Use device selection to choose where sound plays. Device correction keeps a headphone or speaker profile separate from your own presets.
 
-1. Click the output device name in the toolbar. "Follow macOS sound settings" follows your Mac's selected output. Turn it off for manual "Output" and "Input" selection; manual routing needs microphone permission. Use "Audio Routing" there to start or stop manual routing.
+1. Click the output device name in the toolbar. "Follow macOS sound settings" always follows your Mac's current default output — including on launch and after wake — rather than reverting to a previously saved device. Turn it off for manual "Output" and "Input" selection; manual routing needs microphone permission. Use "Audio Routing" there to start or stop manual routing.
 2. Open "Layers ▾", then "Open…" beside "Correction". Choose "Import AutoEq…" for a parametric `.txt` file, "Import OPRA…" for a local `.json` or `.jsonl` database, or "Use current EQ" to save your present EQ as that device's correction. OPRA opens "Choose a correction". Type in "Search headphones", then click the wanted author/profile row. You can also drop supported correction files on the main window.
 3. For built-in speakers, "Speaker guard…" stages a generic protective shape. It is not a measurement of your particular Mac.
 4. In a staged preview, adjust "Bass", "Treble" and "Blend". "Hear preview" and "Hear current" compare them at matched levels. "Import" keeps the correction for this device; "Cancel" discards it. "Hear blind" runs the blind comparison before keeping or discarding it.

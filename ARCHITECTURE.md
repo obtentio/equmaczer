@@ -12,7 +12,7 @@ A logical sound transaction is not a claim that all per-channel DSP updates publ
 
 ## Audio processing
 
-The routing coordinator owns capture choice, lifecycle and fallback. `CaptureRoutePlanner` defines the ordered routes; the frame-delivery watchdog checks actual transport rather than assuming that a successful start delivers frames.
+The routing coordinator owns capture choice, lifecycle and fallback. `OutputDeviceSelection` resolves automatic output to macOS's current non-driver default on launch, wake, and reconfigure, falling back to a saved `outputDeviceID` only when the virtual driver itself is the system default (active driver route or crash recovery). `CaptureRoutePlanner` defines the ordered routes; the frame-delivery watchdog checks actual transport rather than assuming that a successful start delivers frames.
 
 | Route | Capture | Output |
 |---|---|---|
