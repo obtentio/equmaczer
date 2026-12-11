@@ -126,7 +126,7 @@ Use device selection to choose where sound plays. Device correction keeps a head
 1. Click the output device name in the toolbar. "Follow macOS sound settings" always follows your Mac's current default output — including on launch and after wake — rather than reverting to a previously saved device. Turn it off for manual "Output" and "Input" selection; manual routing needs microphone permission. Use "Audio Routing" there to start or stop manual routing.
 2. Open "Layers ▾", then "Open…" beside "Correction". Choose "Import AutoEq…" for a parametric `.txt` file, "Import OPRA…" for a local `.json` or `.jsonl` database, or "Use current EQ" to save your present EQ as that device's correction. OPRA opens "Choose a correction". Type in "Search headphones", then click the wanted author/profile row. You can also drop supported correction files on the main window.
 3. For built-in speakers, "Speaker guard…" stages a generic protective shape. It is not a measurement of your particular Mac.
-4. In a staged preview, adjust "Bass", "Treble" and "Blend". "Hear preview" and "Hear current" compare them at matched levels. "Import" keeps the correction for this device; "Cancel" discards it. "Hear blind" runs the blind comparison before keeping or discarding it.
+4. In a staged preview, adjust "Bass", "Treble" and "Blend". "Hear preview" and "Hear current" compare them at matched levels. "Import" keeps the correction for this device; "Cancel" discards it.
 5. "Clear correction for this device" removes a saved correction. Switching presets does not overwrite a separate device correction.
 6. Enable "Loudness" here or in Layers, and adjust "Strength" here or the Layers slider for comfortable balance at low output volume. "General" calls the same switch "Loudness compensation".
 
@@ -134,12 +134,11 @@ New measured corrections start at 70% blend. REW files are preset imports throug
 
 ## Compare
 
-Use Compare to judge tone at matched loudness. Use Check to hear a rough small-speaker approximation, or Blind test to hide the preset identity.
+Use Compare to judge tone at matched loudness. Use Check to hear a rough small-speaker approximation.
 
 1. In "Listen", click "Flat" then "EQ". The matching difference is shown in dB when available. Flat returns to EQ automatically after five minutes.
 2. Choose "Check" → "Phone", "Laptop" or "Car". The caption explains that this is an approximation. Choose "Off" or click "Stop" to restore the original bands. Edits during a check are not kept. Check requires "Linked" mode.
-3. Click "Blind test", then choose a preset. Hear both "A" and "B" before clicking "I prefer A" or "I prefer B". The app reveals the winner and plays it. "Done" keeps that choice; "Use the other one" switches to the other. "End test" cancels while listening.
-4. In "Settings…" → "Keys", enable "Hold" for momentary Compare or turn it off for toggle. Click its key button and type a letter or number; Escape cancels. The default Compare key is C. Panic defaults to P; holding it bypasses until release. Keys must differ. "Reset keys" restores defaults.
+3. In "Settings…" → "Keys", enable "Hold" for momentary Compare or turn it off for toggle. Click its key button and type a letter or number; Escape cancels. The default Compare key is C. Panic defaults to P; holding it bypasses until release. Keys must differ. "Reset keys" restores defaults.
 
 Compare and Panic are app keyboard controls. Command shortcuts remain available.
 
